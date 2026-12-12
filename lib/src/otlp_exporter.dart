@@ -31,7 +31,8 @@ import 'span_buffer.dart';
 ///   doubles after each failure, from [interval] to [maxBackoff], with
 ///   random jitter. A `Retry-After` in seconds is the shortest wait, up
 ///   to 5 minutes; a `Retry-After` date is not read.
-/// - any other status: the batch is dropped and counted.
+/// - any other status, also a redirect (it is not followed): the batch
+///   is dropped and counted.
 ///
 /// A failed export never throws into the app. It writes at most one line
 /// per minute to [errors] (stderr by default).
@@ -245,11 +246,15 @@ class OtlpExporter {
     }
     DoxHttpClientResponse res;
     try {
-      res = await client.post(
+      res = await client.send(
+        'POST',
         url,
         headers: _headers,
         bodyBytes: body,
         timeout: timeout,
+        // a redirect would carry the headers (an API key) to another
+        // host, and turn the POST into a GET
+        followRedirects: false,
       );
     } catch (error) {
       _retry(batch, null, 'export to $url failed: $error');

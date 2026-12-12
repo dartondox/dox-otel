@@ -104,6 +104,7 @@ class HttpClientInstrument extends Instrument {
     } else {
       id = _tracer.ids.spanId();
       parent = '00-${span.traceId}-$id-01';
+      _issue(scope, id);
     }
     String? state = scope.traceState;
     Map<String, String> out = <String, String>{
@@ -115,19 +116,38 @@ class HttpClientInstrument extends Instrument {
     return out;
   }
 
-  /// The span ID of the `traceparent` in [headers], when the map is not
-  /// the one that [_addHeaders] made (a later hook copied it) and the
-  /// header is of this trace. Null else: the span gets a new ID.
-  static String? _headerSpanId(Map<String, String> headers, Span parent) {
+  /// the span IDs that [_addHeaders] sent in this scope and no span has
+  /// taken yet
+  static final Expando<List<String>> _issued = Expando<List<String>>(
+    'dox_otel issued span ids',
+  );
+
+  /// the most IDs kept per scope; the oldest goes first
+  static const int _maxIssued = 64;
+
+  static void _issue(TraceScope scope, String id) {
+    List<String> ids = _issued[scope] ??= <String>[];
+    if (ids.length >= _maxIssued) ids.removeAt(0);
+    ids.add(id);
+  }
+
+  /// [id] when dox_otel sent it in this scope and no span took it yet;
+  /// it is taken now. Null else.
+  static String? _take(TraceScope scope, String? id) {
+    if (id == null) return null;
+    List<String>? ids = _issued[scope];
+    return ids != null && ids.remove(id) ? id : null;
+  }
+
+  /// The span ID of the `traceparent` in [headers] (any letter case), for
+  /// a map that a later hook copied. Only an ID of [_issued] is taken, so
+  /// a header that the app set (eg. forwarded from its caller) never
+  /// gives its ID to the span.
+  static String? _headerSpanId(Map<String, String> headers) {
     for (MapEntry<String, String> e in headers.entries) {
-      if (e.key.toLowerCase() != 'traceparent') continue;
-      TraceContext? sent = TraceContext.parse(e.value);
-      if (sent == null ||
-          sent.traceId != parent.traceId ||
-          sent.spanId == parent.spanId) {
-        return null;
+      if (e.key.toLowerCase() == 'traceparent') {
+        return TraceContext.parse(e.value)?.spanId;
       }
-      return sent.spanId;
     }
     return null;
   }
@@ -147,8 +167,9 @@ class HttpClientInstrument extends Instrument {
     DoxHttpClientResponseHead? response,
     Duration elapsed,
   ) {
-    Span? parent = TraceScope.current?.span;
-    if (parent == null) return;
+    TraceScope? scope = TraceScope.current;
+    Span? parent = scope?.span;
+    if (scope == null || parent == null) return;
     OtelTracer tracer = _tracer;
     bool known = _knownMethods.contains(method);
     List<Attribute> a = <Attribute>[
@@ -168,7 +189,9 @@ class HttpClientInstrument extends Instrument {
       SpanKind.client,
       elapsed,
       a,
-      spanId: _sentIds[headers] ?? _headerSpanId(headers, parent),
+      spanId:
+          _take(scope, _sentIds[headers]) ??
+          _take(scope, _headerSpanId(headers)),
     );
     if (status == null || status >= 400) {
       span.status = SpanStatus.error;
