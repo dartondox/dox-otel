@@ -16,3 +16,4 @@
 - New: `maxExceptionMessageLength` and `maxStackTraceLength` cut the text of an `exception` event. `KeyMask` hides the secret part of cache and Redis keys (`hiddenKeyPrefixes`).
 - New: a CLIENT span for each SQL query of dox_orm, with `db.system.name`, `db.namespace`, `db.operation.name`, `db.collection.name` and `db.query.text`. The values of a query are never sent. Literals in raw SQL are sent as `?`. `maxQueryTextLength` cuts the SQL text.
 - New: an INTERNAL span for each call of dox_cache (`cache hit`, `cache set`, ...), with the key in `dox.cache.key`. The value is never sent.
+- New: a CLIENT span for each Redis command of ioredis, with the command name only. No key and no value is sent.

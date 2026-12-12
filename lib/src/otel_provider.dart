@@ -7,6 +7,7 @@ import 'id_generator.dart';
 import 'instruments/cache_instrument.dart';
 import 'instruments/instrument.dart';
 import 'instruments/query_instrument.dart';
+import 'instruments/redis_instrument.dart';
 import 'otel_config.dart';
 import 'otel_middleware.dart';
 import 'otel_tracer.dart';
@@ -85,6 +86,7 @@ class OtelProvider extends DoxProvider {
     return <Instrument>[
       if (on.queries) QueryInstrument(tracer),
       if (on.cache) CacheInstrument(tracer),
+      if (on.redis) RedisInstrument(tracer),
     ];
   }
 
