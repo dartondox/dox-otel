@@ -24,3 +24,4 @@
 - Change: `OtelConfig` and `OtlpExporter` refuse numbers out of range (a batch size under 1, a negative time, a sample ratio out of 0 to 1).
 - Change: headers are a list of `OtelHeader`, not a map.
 - Fix: `rejectedSpans` larger than the batch is clamped. A `Retry-After` is the shortest wait. A span that the buffer drops for its size sets no timer. The shutdown line about spans that were not sent is always written. A second `setup()` in one isolate keeps one middleware and stops the old exporter.
+- New: a call with dox_http_client sends the `traceparent` header of the current trace (flag `01` for a sampled trace, with the ID of its CLIENT span; flag `00` for a trace that is not sampled) and the `tracestate` of the caller. A `traceparent` that the app set is kept. Needs dox_http_client 0.0.8.

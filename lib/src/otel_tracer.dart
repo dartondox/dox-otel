@@ -93,17 +93,19 @@ class OtelTracer {
 
   /// A finished child span of [parent] that ended now and took
   /// [elapsed]: the hooks tell after the work. Give it to [send].
+  /// [spanId] is an ID that was made before, eg. for a header.
   Span child(
     Span parent,
     String name,
     SpanKind kind,
     Duration elapsed,
-    List<Attribute> attributes,
-  ) {
+    List<Attribute> attributes, {
+    String? spanId,
+  }) {
     int end = now();
     return Span(
       traceId: parent.traceId,
-      spanId: ids.spanId(),
+      spanId: spanId ?? ids.spanId(),
       parentSpanId: parent.spanId,
       name: name,
       kind: kind,

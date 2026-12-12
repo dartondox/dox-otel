@@ -13,9 +13,17 @@ import 'instrument.dart';
 /// `error.type`. Uses `DoxHttpClient.requestListener`, which runs in the
 /// zone of the caller and gives the time.
 ///
+/// It also passes the trace on, with `DoxHttpClient.requestHeaders`: a
+/// sampled trace sends `traceparent` with a new span ID and flag `01`,
+/// and the CLIENT span of the request gets that ID, so the span of the
+/// other service is its child. A trace that is not sampled sends its
+/// context with flag `00`. The `tracestate` of the caller goes on as it
+/// came. A `traceparent` that the app set itself is kept. Outside a
+/// trace nothing is added.
+///
 /// The export of dox_otel runs in the root zone, so its requests make
-/// no span. The listener has one slot; see `RedisInstrument` for how
-/// the old one is kept.
+/// no span and get no header. Both hooks have one slot; see
+/// `RedisInstrument` for how the old one is kept.
 class HttpClientInstrument extends Instrument {
   HttpClientInstrument(this._tracer);
 
@@ -24,6 +32,10 @@ class HttpClientInstrument extends Instrument {
   static HttpClientInstrument? _active;
 
   static bool _put = false;
+  static bool _headersPut = false;
+
+  /// the span ID that [_addHeaders] sent in a header map, for the span
+  static final Expando<String> _sentIds = Expando<String>('dox_otel span');
 
   static const Set<String> _knownMethods = <String>{
     'GET',
@@ -40,6 +52,7 @@ class HttpClientInstrument extends Instrument {
   @override
   void start() {
     _active = this;
+    _putHeaders();
     if (_put && DoxHttpClient.requestListener != null) return;
     _put = true;
     DoxHttpRequestListener? previous = DoxHttpClient.requestListener;
@@ -56,9 +69,57 @@ class HttpClientInstrument extends Instrument {
         };
   }
 
+  void _putHeaders() {
+    if (_headersPut && DoxHttpClient.requestHeaders != null) return;
+    _headersPut = true;
+    DoxHttpRequestHeaders? previous = DoxHttpClient.requestHeaders;
+    DoxHttpClient.requestHeaders =
+        (String method, Uri url, Map<String, String>? headers) {
+          Map<String, String>? given = previous?.call(method, url, headers);
+          Map<String, String>? ours = _active?._addHeaders(given ?? headers);
+          return ours ?? given;
+        };
+  }
+
   @override
   void stop() {
     if (identical(_active, this)) _active = null;
+  }
+
+  /// [headers] with the trace headers, or null to keep them
+  Map<String, String>? _addHeaders(Map<String, String>? headers) {
+    TraceScope? scope = TraceScope.current;
+    if (scope == null) return null;
+    if (headers != null) {
+      for (String name in headers.keys) {
+        if (name.toLowerCase() == 'traceparent') return null;
+      }
+    }
+    Span? span = scope.span;
+    String parent;
+    String? id;
+    if (span == null) {
+      parent = scope.context.traceparent;
+    } else {
+      id = _tracer.ids.spanId();
+      parent = '00-${span.traceId}-$id-01';
+    }
+    String? state = scope.traceState;
+    Map<String, String> out = <String, String>{
+      ...?headers,
+      'traceparent': parent,
+      if (state != null && !_has(headers, 'tracestate')) 'tracestate': state,
+    };
+    if (id != null) _sentIds[out] = id;
+    return out;
+  }
+
+  static bool _has(Map<String, String>? headers, String name) {
+    if (headers == null) return false;
+    for (String key in headers.keys) {
+      if (key.toLowerCase() == name) return true;
+    }
+    return false;
   }
 
   void _onRequest(
@@ -89,6 +150,7 @@ class HttpClientInstrument extends Instrument {
       SpanKind.client,
       elapsed,
       a,
+      spanId: _sentIds[headers],
     );
     if (status == null || status >= 400) {
       span.status = SpanStatus.error;
