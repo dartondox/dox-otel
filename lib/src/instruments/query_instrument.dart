@@ -27,6 +27,14 @@ class QueryInstrument extends Instrument {
   @override
   void stop() => SqlQueryBuilder().removeListener(_onQuery);
 
+  static SqlDialect _dialectOf(ConnectionConfig? connection) =>
+      switch (connection?.driver) {
+        Driver.postgres => SqlDialect.postgres,
+        Driver.mysql => SqlDialect.mysql,
+        Driver.sqlite => SqlDialect.sqlite,
+        null => SqlDialect.other,
+      };
+
   void _onQuery(QueryEvent e) {
     Span? parent = TraceScope.current?.span;
     if (parent == null) return;
@@ -39,11 +47,16 @@ class QueryInstrument extends Instrument {
       Driver.sqlite => 'sqlite',
       null => 'other_sql',
     };
-    String sql = SqlText.sanitize(
-      e.sql,
-      mysql: connection?.driver == Driver.mysql,
-    );
-    SqlText parts = SqlText.parse(sql);
+    // a sanitizer error must not lose the span: then no text, no table
+    String? sql;
+    SqlText parts = const SqlText(null, null);
+    try {
+      String clean = SqlText.sanitize(e.sql, dialect: _dialectOf(connection));
+      parts = SqlText.parse(clean);
+      sql = clean;
+    } catch (_) {
+      sql = null;
+    }
     String? operation = parts.operation;
     String? table = parts.table;
     List<Attribute> a = <Attribute>[Attribute.string('db.system.name', system)];
@@ -55,7 +68,7 @@ class QueryInstrument extends Instrument {
       a.add(Attribute.string('db.operation.name', operation));
     }
     if (table != null) a.add(Attribute.string('db.collection.name', table));
-    if (tracer.config.captureQueryText) {
+    if (tracer.config.captureQueryText && sql != null) {
       a.add(
         Attribute.string(
           'db.query.text',

@@ -1,3 +1,6 @@
+/// The SQL dialect of a connection: it says what a quote means.
+enum SqlDialect { postgres, mysql, sqlite, other }
+
 /// The operation and the table of an SQL text, read without a parser,
 /// for the span name (`{db.operation.name} {db.collection.name}`).
 class SqlText {
@@ -33,30 +36,41 @@ class SqlText {
   }
 
   /// [sql] with every literal as `?` and every comment taken out, in one
-  /// pass. It errs on the safe side: it hides more, never less.
+  /// pass. It errs on the safe side: a part whose end depends on a rule
+  /// of the dialect that may be set otherwise hides all the rest of the
+  /// text (one `?`).
   ///
-  /// - `'...'` (also with a prefix: `E'..'`, `N'..'`, `X'..'`, `B'..'`):
-  ///   a backslash escapes the next character, `''` is a quote.
-  /// - `"..."`: a text when [mysql] is true; else a name, kept as it is.
-  /// - `$$...$$` and `$tag$...$tag$` (Postgres): a text. `$1` stays.
-  /// - numbers, also hex (`0xFF`), with a point or an exponent.
-  /// - `-- ...`, `/* ... */` (nested ones too) and, with [mysql],
-  ///   `# ...`: taken out; a quote inside them means nothing.
-  /// - a text, a quoted name or a comment that does not end hides all
-  ///   the rest.
+  /// - `'...'` (also `E'..'`, `N'..'`, `X'..'`, `B'..'`): a text; `''` is
+  ///   a quote. A backslash in it hides the rest, on every dialect: it is
+  ///   an escape on MySQL (by default) and in `E'..'`, and a plain
+  ///   character elsewhere.
+  /// - `"..."`: a name on Postgres (`""` is a quote); a text on MySQL and
+  ///   [SqlDialect.other]; on SQLite a name when it holds only letters,
+  ///   digits, `_` and `$` (what the query builder writes), else a text.
+  ///   A backslash in it hides the rest.
+  /// - `` `...` ``: a name on MySQL and SQLite; it hides the rest on
+  ///   Postgres and [SqlDialect.other]. `[...]`: a name on SQLite, `?`
+  ///   on [SqlDialect.other].
+  /// - `$1`: a placeholder. `$$...$$` and `$tag$...$tag$`: a text on
+  ///   Postgres. Any other `$` that does not follow a name hides the rest.
+  /// - numbers, also hex, with a point or an exponent: `?`.
+  /// - `-- ...`, `/* ... */` (nested ones too) and, on MySQL and
+  ///   [SqlDialect.other], `# ...`: taken out.
+  /// - a text, a name, a dollar quote or a comment that does not end
+  ///   hides the rest.
   ///
-  /// Placeholders (`?`, `$1`, `@name`, `:name`) and names stay. For a
-  /// text with no literal and no comment (the SQL of the query builder)
-  /// it reads each character once and makes no new string.
-  static String sanitize(String sql, {bool mysql = false}) =>
-      _Sanitizer(sql, mysql).run();
+  /// Placeholders (`?`, `$1`, `@name`, `:name`) and names stay. For the
+  /// SQL of the query builder (names, placeholders, no literal) it reads
+  /// each character once and gives the same string back.
+  static String sanitize(String sql, {SqlDialect dialect = SqlDialect.other}) =>
+      _Sanitizer(sql, dialect).run();
 }
 
 class _Sanitizer {
-  _Sanitizer(this.sql, this.mysql) : n = sql.length;
+  _Sanitizer(this.sql, this.dialect) : n = sql.length;
 
   final String sql;
-  final bool mysql;
+  final SqlDialect dialect;
   final int n;
 
   StringBuffer? _out;
@@ -64,9 +78,14 @@ class _Sanitizer {
   /// the end of the text that is copied to [_out] already
   int _copied = 0;
 
+  /// set when the rest of the text is hidden
+  bool _done = false;
+
   static const int _quote = 0x27; // '
   static const int _dquote = 0x22; // "
   static const int _backtick = 0x60;
+  static const int _open = 0x5B; // [
+  static const int _close = 0x5D; // ]
   static const int _backslash = 0x5C;
   static const int _dollar = 0x24;
   static const int _minus = 0x2D;
@@ -76,30 +95,38 @@ class _Sanitizer {
   static const int _hash = 0x23;
   static const int _dot = 0x2E;
 
+  /// not found, or the end depends on a rule we can not be sure of
+  static const int _unsure = -1;
+
   String run() {
     int i = 0;
-    while (i < n) {
+    while (i < n && !_done) {
       int c = sql.codeUnitAt(i);
       if (c == _quote) {
         int start = _prefixed(i) ? i - 1 : i;
-        i = _replace(start, _quoted(i, _quote));
+        i = _replaceOrRest(start, _quotedEnd(i, _quote));
       } else if (c == _dquote) {
-        int end = _quoted(i, _dquote);
-        i = mysql || end > n ? _replace(i, end) : end;
+        i = _doubleQuoted(i);
       } else if (c == _backtick) {
-        int end = _quotedName(i, _backtick);
-        i = end > n ? _replace(i, end) : end;
+        bool name = dialect == SqlDialect.mysql || dialect == SqlDialect.sqlite;
+        i = name ? _keepOrRest(i, _quotedEnd(i, _backtick)) : _rest(i);
+      } else if (c == _open && dialect == SqlDialect.sqlite) {
+        i = _keepOrRest(i, _bracketEnd(i));
+      } else if (c == _open && dialect == SqlDialect.other) {
+        // a name on some engines, nothing special on others: hidden
+        i = _replaceOrRest(i, _bracketEnd(i));
       } else if (c == _minus && _at(i + 1) == _minus) {
         i = _cut(i, _lineEnd(i));
-      } else if (c == _hash && mysql) {
+      } else if (c == _hash &&
+          (dialect == SqlDialect.mysql || dialect == SqlDialect.other)) {
         i = _cut(i, _lineEnd(i));
       } else if (c == _slash && _at(i + 1) == _star) {
-        i = _cut(i, _blockEnd(i));
-      } else if (c == _dollar && !_word(_at(i - 1))) {
-        int end = _dollarQuoted(i);
-        i = end < 0 ? i + 1 : _replace(i, end);
-      } else if (_digit(c) && !_word(_at(i - 1)) ||
-          c == _dot && _digit(_at(i + 1)) && !_word(_at(i - 1))) {
+        int end = _blockEnd(i);
+        i = end == _unsure ? _cut(i, n) : _cut(i, end);
+      } else if (c == _dollar && !_word(_before(i))) {
+        i = _dollar0(i);
+      } else if (_digit(c) && !_word(_before(i)) ||
+          c == _dot && _digit(_at(i + 1)) && !_word(_before(i))) {
         i = _replace(i, _numberEnd(i));
       } else {
         i++;
@@ -107,48 +134,88 @@ class _Sanitizer {
     }
     StringBuffer? out = _out;
     if (out == null) return sql;
-    if (_copied < n) out.write(sql.substring(_copied));
+    if (!_done && _copied < n) out.write(sql.substring(_copied));
     return out.toString();
   }
 
   /// the code unit at [i], or -1 outside the text
   int _at(int i) => i >= 0 && i < n ? sql.codeUnitAt(i) : -1;
 
-  /// true for `E'`, `N'`, `X'`, `B'` (any case) not inside a name
+  /// The code unit before [i] when it is still text; -1 when it was
+  /// replaced or taken out (eg. the end of `$tag$`), or at the start.
+  int _before(int i) => i - 1 < _copied ? -1 : sql.codeUnitAt(i - 1);
+
+  /// true for `E'`, `N'`, `X'`, `B'` (any case): a letter that is not
+  /// copied or hidden yet and not the end of a name
   bool _prefixed(int i) {
-    int p = _at(i - 1) | 0x20;
+    int p = _before(i) | 0x20;
     if (p != 0x65 && p != 0x6E && p != 0x78 && p != 0x62) return false;
-    return !_word(_at(i - 2));
+    return !_word(_before(i - 1));
   }
 
-  /// `?` for [start] to [end] (past the end of the text: all the rest)
+  /// `"..."` by dialect
+  int _doubleQuoted(int i) {
+    int end = _quotedEnd(i, _dquote);
+    if (end == _unsure) return _rest(i);
+    switch (dialect) {
+      case SqlDialect.postgres:
+        return end;
+      case SqlDialect.sqlite:
+        return _plainName(i + 1, end - 1) ? end : _replace(i, end);
+      case SqlDialect.mysql:
+      case SqlDialect.other:
+        return _replace(i, end);
+    }
+  }
+
+  /// a `$` that does not follow a name
+  int _dollar0(int i) {
+    if (_digit(_at(i + 1))) return i + 1; // $1
+    if (dialect != SqlDialect.postgres) return _rest(i);
+    int end = _dollarQuotedEnd(i);
+    return end == _unsure ? _rest(i) : _replace(i, end);
+  }
+
+  /// `?` for [start] to [end]
   int _replace(int start, int end) {
     StringBuffer out = _out ??= StringBuffer();
     out.write(sql.substring(_copied, start));
     out.write('?');
-    _copied = end > n ? n : end;
-    return _copied;
+    _copied = end;
+    return end;
+  }
+
+  int _replaceOrRest(int start, int end) =>
+      end == _unsure ? _rest(start) : _replace(start, end);
+
+  int _keepOrRest(int start, int end) => end == _unsure ? _rest(start) : end;
+
+  /// one `?` for all the text from [start]
+  int _rest(int start) {
+    StringBuffer out = _out ??= StringBuffer();
+    out.write(sql.substring(_copied, start));
+    out.write('?');
+    _copied = n;
+    _done = true;
+    return n;
   }
 
   /// nothing for [start] to [end]: a comment
   int _cut(int start, int end) {
     StringBuffer out = _out ??= StringBuffer();
     out.write(sql.substring(_copied, start));
-    _copied = end > n ? n : end;
-    return _copied;
+    _copied = end;
+    return end;
   }
 
-  /// the end (after the closing quote) of a text that opens with
-  /// [quote] at [i]; a backslash escapes, a doubled quote is a quote.
-  /// n + 1 when it does not end.
-  int _quoted(int i, int quote) {
+  /// The end (after the closing quote) of a text or name that opens with
+  /// [quote] at [i]; a doubled quote is a quote. [_unsure] when it does
+  /// not end or has a backslash.
+  int _quotedEnd(int i, int quote) {
     int j = i + 1;
     while (j < n) {
       int c = sql.codeUnitAt(j);
-      if (c == _backslash) {
-        j += 2;
-        continue;
-      }
+      if (c == _backslash) return _unsure;
       if (c == quote) {
         if (_at(j + 1) == quote) {
           j += 2;
@@ -158,23 +225,31 @@ class _Sanitizer {
       }
       j++;
     }
-    return n + 1;
+    return _unsure;
   }
 
-  /// like [_quoted] with no backslash escape: a quoted name
-  int _quotedName(int i, int quote) {
-    int j = i + 1;
-    while (j < n) {
-      if (sql.codeUnitAt(j) == quote) {
-        if (_at(j + 1) == quote) {
-          j += 2;
-          continue;
-        }
-        return j + 1;
-      }
-      j++;
+  /// the end of a `[name]`; [_unsure] when it does not end or has a
+  /// backslash
+  int _bracketEnd(int i) {
+    for (int j = i + 1; j < n; j++) {
+      int c = sql.codeUnitAt(j);
+      if (c == _close) return j + 1;
+      if (c == _backslash) return _unsure;
     }
-    return n + 1;
+    return _unsure;
+  }
+
+  /// true when [start] to [end] is a plain name: a letter or `_`, then
+  /// letters, digits, `_` and `$`
+  bool _plainName(int start, int end) {
+    if (end <= start) return false;
+    int first = sql.codeUnitAt(start);
+    if (_digit(first) || first == _dollar || !_tagChar(first)) return false;
+    for (int j = start + 1; j < end; j++) {
+      int c = sql.codeUnitAt(j);
+      if (!_tagChar(c) && c != _dollar) return false;
+    }
+    return true;
   }
 
   /// the end of a `--` (or `#`) comment: its new line stays
@@ -183,8 +258,8 @@ class _Sanitizer {
     return j < 0 ? n : j;
   }
 
-  /// the end of a `/* */` comment, nested ones too; n + 1 when it does
-  /// not end
+  /// the end of a `/* */` comment, nested ones too; [_unsure] when it
+  /// does not end
   int _blockEnd(int i) {
     int depth = 0;
     int j = i;
@@ -202,21 +277,20 @@ class _Sanitizer {
         j++;
       }
     }
-    return n + 1;
+    return _unsure;
   }
 
-  /// The end of `$tag$...$tag$` that starts at [i]; -1 when [i] does not
-  /// open one (eg. `$1`); n + 1 when it does not end.
-  int _dollarQuoted(int i) {
+  /// the end of `$tag$...$tag$` at [i]; [_unsure] when [i] does not open
+  /// one or it does not end
+  int _dollarQuotedEnd(int i) {
     int j = i + 1;
-    if (j < n && _digit(sql.codeUnitAt(j))) return -1;
     while (j < n && _tagChar(sql.codeUnitAt(j))) {
       j++;
     }
-    if (j >= n || sql.codeUnitAt(j) != _dollar) return -1;
+    if (j >= n || sql.codeUnitAt(j) != _dollar) return _unsure;
     String tag = sql.substring(i, j + 1);
     int close = sql.indexOf(tag, j + 1);
-    return close < 0 ? n + 1 : close + tag.length;
+    return close < 0 ? _unsure : close + tag.length;
   }
 
   /// the end of a number at [i]: digits, letters (hex, an exponent), a
@@ -225,7 +299,8 @@ class _Sanitizer {
     int j = i;
     while (j < n) {
       int c = sql.codeUnitAt(j);
-      if (_word(c) || c == _dot) {
+      // not `$`: a dollar quote may follow a number
+      if (_tagChar(c) || c == _dot) {
         j++;
       } else if ((c == _plus || c == _minus) &&
           (_at(j - 1) | 0x20) == 0x65 &&
