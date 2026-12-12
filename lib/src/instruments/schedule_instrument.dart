@@ -1,6 +1,7 @@
 import 'package:dox_scheduler/dox_scheduler.dart';
 
 import '../held_scope.dart';
+import '../exception_event.dart';
 import '../otel_tracer.dart';
 import '../span.dart';
 import '../trace_scope.dart';
@@ -65,7 +66,7 @@ class ScheduleInstrument extends Instrument {
       outcome = result;
       return result;
     } catch (error, stack) {
-      tracer.addException(span, error, stack);
+      addExceptionEvent(tracer, span, error, stack);
       rethrow;
     } finally {
       if (outcome != TaskOutcome.skipped) {

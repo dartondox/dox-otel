@@ -89,11 +89,16 @@ class OtelConfig {
     _atLeast(maxExceptionMessageLength, 0, 'maxExceptionMessageLength');
     _atLeast(maxStackTraceLength, 0, 'maxStackTraceLength');
     _atLeast(maxQueryTextLength, 0, 'maxQueryTextLength');
-    if (exportInterval.isNegative) {
-      throw ArgumentError.value(exportInterval, 'exportInterval', 'negative');
+    if (exportInterval <= Duration.zero) {
+      throw ArgumentError.value(
+        exportInterval,
+        'exportInterval',
+        'must be > 0',
+      );
     }
-    if (exportTimeout.isNegative) {
-      throw ArgumentError.value(exportTimeout, 'exportTimeout', 'negative');
+    // 0 is "no timeout" for the HTTP client
+    if (exportTimeout <= Duration.zero) {
+      throw ArgumentError.value(exportTimeout, 'exportTimeout', 'must be > 0');
     }
   }
 

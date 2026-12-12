@@ -1,5 +1,6 @@
 import 'package:dox_queue/dox_queue.dart';
 
+import '../exception_event.dart';
 import '../otel_tracer.dart';
 import '../span.dart';
 import '../trace_scope.dart';
@@ -68,7 +69,7 @@ class _JobSpans extends JobMiddleware {
     try {
       await TraceScope.sampled(span).run(next);
     } catch (error, stack) {
-      tracer.addException(span, error, stack);
+      addExceptionEvent(tracer, span, error, stack);
       rethrow;
     } finally {
       String? id = event?.id;

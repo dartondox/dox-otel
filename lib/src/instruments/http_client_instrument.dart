@@ -2,6 +2,7 @@ import 'package:dox_http_client/dox_http_client.dart';
 
 import '../otel_tracer.dart';
 import '../span.dart';
+import '../trace_context.dart';
 import '../trace_scope.dart';
 import 'instrument.dart';
 
@@ -114,6 +115,23 @@ class HttpClientInstrument extends Instrument {
     return out;
   }
 
+  /// The span ID of the `traceparent` in [headers], when the map is not
+  /// the one that [_addHeaders] made (a later hook copied it) and the
+  /// header is of this trace. Null else: the span gets a new ID.
+  static String? _headerSpanId(Map<String, String> headers, Span parent) {
+    for (MapEntry<String, String> e in headers.entries) {
+      if (e.key.toLowerCase() != 'traceparent') continue;
+      TraceContext? sent = TraceContext.parse(e.value);
+      if (sent == null ||
+          sent.traceId != parent.traceId ||
+          sent.spanId == parent.spanId) {
+        return null;
+      }
+      return sent.spanId;
+    }
+    return null;
+  }
+
   static bool _has(Map<String, String>? headers, String name) {
     if (headers == null) return false;
     for (String key in headers.keys) {
@@ -150,7 +168,7 @@ class HttpClientInstrument extends Instrument {
       SpanKind.client,
       elapsed,
       a,
-      spanId: _sentIds[headers],
+      spanId: _sentIds[headers] ?? _headerSpanId(headers, parent),
     );
     if (status == null || status >= 400) {
       span.status = SpanStatus.error;

@@ -28,3 +28,6 @@
 - New: a CONSUMER span `process {queue}` for each run of a job of dox_queue, and an INTERNAL span for each run of a task of dox_scheduler. Each starts a new trace with its own sample decision, so the queries of the job or the task are below it. An error sets the status to ERROR with an `exception` event.
 - Fix (security): the SQL text hides more literals: strings with a backslash escape, `E'..'` and other prefixed strings, Postgres dollar quotes, `"..."` on MySQL, hex numbers and numbers with an exponent. Comments are taken out, and a quote inside them is ignored. A string or comment that does not end hides the rest of the text. The span name and `db.collection.name` come from the cleaned text.
 - Fix: the child spans of a scheduled task run wait until the run ends. A run that a filter or a lock skipped sends none of them.
+- Fix: `exportInterval`, `exportTimeout` and the exporter times must be more than 0 (a timeout of 0 is "no timeout" for the HTTP client). The wait after a failure is at least 100 ms, and a `Retry-After` is honored on every path.
+- Fix: when a later `requestHeaders` hook copies the headers, the CLIENT span still gets the span ID of the `traceparent` that was sent.
+- Fix: an error that the app renders as a 4xx does not set ERROR on the SERVER span. Its `exception` event stays.

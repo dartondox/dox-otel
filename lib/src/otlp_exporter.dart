@@ -62,7 +62,11 @@ class OtlpExporter {
       (timeout, 'timeout'),
       (maxBackoff, 'maxBackoff'),
     ]) {
-      if (d.$1.isNegative) throw ArgumentError.value(d.$1, d.$2, 'negative');
+      // a timeout of 0 is "no timeout" for the client: a receiver that
+      // never answers would hold the exporter for ever
+      if (d.$1 <= Duration.zero) {
+        throw ArgumentError.value(d.$1, d.$2, 'must be more than 0');
+      }
     }
   }
 
@@ -93,6 +97,9 @@ class OtlpExporter {
   final Random _random;
 
   static const Duration _maxRetryAfter = Duration(minutes: 5);
+
+  /// the shortest wait after a failure
+  static const Duration _minBackoff = Duration(milliseconds: 100);
   static const Duration _reportEvery = Duration(minutes: 1);
   static const Set<int> _retryable = <int>{408, 429, 502, 503, 504};
 
@@ -213,11 +220,14 @@ class OtlpExporter {
   }
 
   Duration _nextWait() {
+    Duration wait;
     if (_backoff == Duration.zero) {
-      return buffer.length >= batchSize ? Duration.zero : interval;
+      wait = buffer.length >= batchSize ? Duration.zero : interval;
+    } else {
+      // jitter: half to all of the wait
+      wait = _backoff * (0.5 + _random.nextDouble() / 2);
     }
-    // jitter: half to all of the wait, never below a Retry-After
-    Duration wait = _backoff * (0.5 + _random.nextDouble() / 2);
+    // never below a Retry-After, on every path
     return wait < _retryAfter ? _retryAfter : wait;
   }
 
@@ -284,6 +294,7 @@ class OtlpExporter {
   /// the next wait after a failure
   void _failed(String? retryAfter) {
     Duration next = _backoff == Duration.zero ? interval : _backoff * 2;
+    if (next < _minBackoff) next = _minBackoff;
     if (next > maxBackoff) next = maxBackoff;
     _backoff = next;
     int? seconds = retryAfter == null ? null : int.tryParse(retryAfter.trim());

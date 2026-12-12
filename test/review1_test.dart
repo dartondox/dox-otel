@@ -110,9 +110,9 @@ void main() {
       addTearDown(client.close);
       OtlpExporter make({
         int batchSize = 1,
-        Duration interval = Duration.zero,
-        Duration timeout = Duration.zero,
-        Duration maxBackoff = Duration.zero,
+        Duration interval = const Duration(seconds: 1),
+        Duration timeout = const Duration(seconds: 1),
+        Duration maxBackoff = const Duration(seconds: 1),
       }) => OtlpExporter(
         url: url,
         client: client,

@@ -1,3 +1,4 @@
+import 'exception_event.dart';
 import 'held_scope.dart';
 import 'id_generator.dart';
 import 'key_mask.dart';
@@ -65,36 +66,7 @@ class OtelTracer {
   void recordException(Object error, StackTrace stackTrace) {
     Span? span = TraceScope.current?.span;
     if (span == null || span.endMicros != 0) return;
-    addException(span, error, stackTrace);
-  }
-
-  /// [recordException] on [span]. It never throws.
-  void addException(Span span, Object error, StackTrace stackTrace) {
-    try {
-      String type = error.runtimeType.toString();
-      List<Attribute> a = <Attribute>[Attribute.string('exception.type', type)];
-      if (config.captureExceptionMessage) {
-        a.add(
-          Attribute.string(
-            'exception.message',
-            cut(error.toString(), config.maxExceptionMessageLength),
-          ),
-        );
-      }
-      a.add(
-        Attribute.string(
-          'exception.stacktrace',
-          cut(stackTrace.toString(), config.maxStackTraceLength),
-        ),
-      );
-      span.addEvent(SpanEvent('exception', now(), a));
-      span.status = SpanStatus.error;
-      if (!hasAttribute(span, 'error.type')) {
-        span.attributes.add(Attribute.string('error.type', type));
-      }
-    } catch (_) {
-      // a toString() that throws: no event
-    }
+    addExceptionEvent(this, span, error, stackTrace);
   }
 
   /// A new root span (a new trace) for a job or a task, or null when the

@@ -119,11 +119,22 @@ class OtelMiddleware implements IDoxNextMiddleware {
         if (!OtelTracer.hasAttribute(span, 'error.type')) {
           a.add(Attribute.string('error.type', '$status'));
         }
+      } else if (span.status == SpanStatus.error) {
+        // an error the app rendered as 4xx: not an error of a SERVER
+        // span; its exception event stays
+        span.status = SpanStatus.unset;
+        _removeErrorType(a);
       }
     } catch (_) {
       // the span still goes, with what it has
     }
     tracer.end(span);
+  }
+
+  static void _removeErrorType(List<Attribute> attributes) {
+    for (int i = attributes.length - 1; i >= 0; i--) {
+      if (attributes[i].key == 'error.type') attributes.removeAt(i);
+    }
   }
 
   /// the one value of the header [name]; null when it is missing or
