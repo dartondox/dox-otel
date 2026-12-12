@@ -106,4 +106,29 @@ void main() {
     expect(SqlText.parse('BEGIN').operation, 'BEGIN');
     expect(SqlText.parse('').operation, isNull);
   });
+
+  test('repeated and many different SQL texts keep the right names', () async {
+    Tracing t = await Tracing.start();
+    QueryInstrument instrument = QueryInstrument(t.tracer)..start();
+    addTearDown(instrument.stop);
+    await t.inTrace(() async {
+      for (int i = 0; i < 3; i++) {
+        await QueryBuilder.table('items').get();
+      }
+      // more texts than the cache keeps: it is cleared and filled again
+      for (int i = 0; i < 600; i++) {
+        await SqlQueryBuilder().queryOn(
+          SqlQueryBuilder().getDBDriver(),
+          'SELECT $i AS n FROM items',
+        );
+      }
+      await QueryBuilder.table('items').get();
+    });
+    List<Map<String, Object?>> spans = await t.spans();
+    List<Object?> names = spans
+        .map((Map<String, Object?> s) => s['name'])
+        .toList();
+    expect(names.where((Object? n) => n == 'SELECT items'), hasLength(604));
+    expect('$spans', isNot(contains('SELECT 599')));
+  });
 }

@@ -47,18 +47,10 @@ class QueryInstrument extends Instrument {
       Driver.sqlite => 'sqlite',
       null => 'other_sql',
     };
-    // a sanitizer error must not lose the span: then no text, no table
-    String? sql;
-    SqlText parts = const SqlText(null, null);
-    try {
-      String clean = SqlText.sanitize(e.sql, dialect: _dialectOf(connection));
-      parts = SqlText.parse(clean);
-      sql = clean;
-    } catch (_) {
-      sql = null;
-    }
-    String? operation = parts.operation;
-    String? table = parts.table;
+    _QueryShape shape = _shapeOf(e.sql, _dialectOf(connection), system);
+    String? sql = shape.text;
+    String? operation = shape.operation;
+    String? table = shape.table;
     List<Attribute> a = <Attribute>[Attribute.string('db.system.name', system)];
     String? database = connection?.database;
     if (database != null && database.isNotEmpty) {
@@ -76,11 +68,53 @@ class QueryInstrument extends Instrument {
         ),
       );
     }
-    String name = operation == null
-        ? system
-        : table == null
-        ? operation
-        : '$operation $table';
-    tracer.send(tracer.child(parent, name, SpanKind.client, e.time, a));
+    tracer.send(tracer.child(parent, shape.name, SpanKind.client, e.time, a));
   }
+
+  /// The shapes of the SQL texts seen last, one map per dialect: the
+  /// query builder sends the same few texts again and again, and reading
+  /// one costs a scan and three regular expressions.
+  final List<Map<String, _QueryShape>> _shapes = <Map<String, _QueryShape>>[
+    for (SqlDialect _ in SqlDialect.values) <String, _QueryShape>{},
+  ];
+
+  /// the most texts kept per dialect
+  static const int _maxShapes = 512;
+
+  _QueryShape _shapeOf(String raw, SqlDialect dialect, String system) {
+    Map<String, _QueryShape> known = _shapes[dialect.index];
+    _QueryShape? shape = known[raw];
+    if (shape != null) return shape;
+    // ponytail: cleared when full; raw SQL with literals can fill it
+    if (known.length >= _maxShapes) known.clear();
+    return known[raw] = _QueryShape.read(raw, dialect, system);
+  }
+}
+
+/// what a query span takes from one SQL text
+class _QueryShape {
+  _QueryShape(this.text, this.operation, this.table, this.name);
+
+  /// a sanitizer error must not lose the span: then no text, no table
+  factory _QueryShape.read(String raw, SqlDialect dialect, String system) {
+    try {
+      String clean = SqlText.sanitize(raw, dialect: dialect);
+      SqlText parts = SqlText.parse(clean);
+      String? operation = parts.operation;
+      String? table = parts.table;
+      String name = operation == null
+          ? system
+          : table == null
+          ? operation
+          : '$operation $table';
+      return _QueryShape(clean, operation, table, name);
+    } catch (_) {
+      return _QueryShape(null, null, null, system);
+    }
+  }
+
+  final String? text;
+  final String? operation;
+  final String? table;
+  final String name;
 }
