@@ -18,3 +18,4 @@
 - New: an INTERNAL span for each call of dox_cache (`cache hit`, `cache set`, ...), with the key in `dox.cache.key`. The value is never sent.
 - New: a CLIENT span for each Redis command of ioredis, with the command name only. No key and no value is sent.
 - New: a CLIENT span for each request of dox_http_client, with the URL in `url.full` (no user info, no fragment, secret query values hidden). A 4xx, a 5xx or no answer sets the status to ERROR. The export request makes no span.
+- New: an INTERNAL span for each render of dox_view and dox_inertia, named after the template or the component. The data is never sent.

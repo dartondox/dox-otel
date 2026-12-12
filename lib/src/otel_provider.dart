@@ -9,6 +9,7 @@ import 'instruments/http_client_instrument.dart';
 import 'instruments/instrument.dart';
 import 'instruments/query_instrument.dart';
 import 'instruments/redis_instrument.dart';
+import 'instruments/view_instrument.dart';
 import 'otel_config.dart';
 import 'otel_middleware.dart';
 import 'otel_tracer.dart';
@@ -89,6 +90,7 @@ class OtelProvider extends DoxProvider {
       if (on.cache) CacheInstrument(tracer),
       if (on.redis) RedisInstrument(tracer),
       if (on.httpClient) HttpClientInstrument(tracer),
+      if (on.views) ViewInstrument(tracer),
     ];
   }
 
