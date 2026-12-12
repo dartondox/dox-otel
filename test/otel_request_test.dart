@@ -234,4 +234,21 @@ void main() {
     // no zone: no span, no throw
     provider.tracer!.recordException(StateError('x'), StackTrace.current);
   });
+
+  test(
+    'the export request makes no span (HTTP client instrument on)',
+    () async {
+      await client.get('/users/14');
+      await waitSpans('/users/14', 1);
+      // more exports would come if an export made a span
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+      int requests = receiver.requests.length;
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+      expect(receiver.requests.length, requests);
+      expect(
+        receiver.spans.where((Map<String, Object?> s) => s['kind'] == 3),
+        isEmpty,
+      );
+    },
+  );
 }

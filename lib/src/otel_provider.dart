@@ -5,6 +5,7 @@ import 'package:dox_http_client/dox_http_client.dart';
 
 import 'id_generator.dart';
 import 'instruments/cache_instrument.dart';
+import 'instruments/http_client_instrument.dart';
 import 'instruments/instrument.dart';
 import 'instruments/query_instrument.dart';
 import 'instruments/redis_instrument.dart';
@@ -87,6 +88,7 @@ class OtelProvider extends DoxProvider {
       if (on.queries) QueryInstrument(tracer),
       if (on.cache) CacheInstrument(tracer),
       if (on.redis) RedisInstrument(tracer),
+      if (on.httpClient) HttpClientInstrument(tracer),
     ];
   }
 
