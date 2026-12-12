@@ -1,6 +1,5 @@
 import 'package:dox_core/testing.dart';
 import 'package:dox_otel/dox_otel.dart';
-import 'package:dox_otel/src/otel_request_hook.dart';
 import 'package:test/test.dart';
 
 import 'support/app.dart';
@@ -26,14 +25,8 @@ void main() {
     );
     Map<String, Object?> a = fresh.json as Map<String, Object?>;
     Map<String, Object?> b = continued.json as Map<String, Object?>;
-    if (zoneForUnsampledNewTraces) {
-      // V1: a new trace that is not sampled still has its context
-      expect(a['sampled'], isFalse);
-      expect(a['trace'], hasLength(32));
-    } else {
-      // V2: no zone, no context
-      expect(a['trace'], isNull);
-    }
+    expect(a['sampled'], isFalse);
+    expect(a['trace'], hasLength(32));
     expect(b['sampled'], isFalse);
     expect(b['trace'], parent.traceId);
     // the flag changes, so the span ID is new (W3C Trace Context)

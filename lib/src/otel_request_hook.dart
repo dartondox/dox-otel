@@ -7,20 +7,6 @@ import 'span.dart';
 import 'trace_context.dart';
 import 'trace_scope.dart';
 
-/// V1 (true): every request that is not ignored runs in a zone with a
-/// [TraceScope], also a new trace that is not sampled, so its calls send
-/// `traceparent` with flag `00`. V2 (false): a new trace that is not
-/// sampled gets no zone and costs only the header lookup and one random
-/// number; its calls send no `traceparent`. A request with a valid
-/// `traceparent` keeps its zone in both.
-///
-/// V1 is the default. Build with `-Ddox_otel.unsampled_zone=false` (for
-/// `dart compile exe`, `dart run` or `dart build`) for V2.
-const bool zoneForUnsampledNewTraces = bool.fromEnvironment(
-  'dox_otel.unsampled_zone',
-  defaultValue: true,
-);
-
 /// The request wrapper of dox_otel (`DoxRequest.around`). `OtelProvider`
 /// puts it in when dox_otel is on and `instruments.requests` is true.
 /// Not for app code.
@@ -31,8 +17,9 @@ const bool zoneForUnsampledNewTraces = bool.fromEnvironment(
 /// `{method} {route}`, with attributes after the OpenTelemetry HTTP
 /// server conventions; the status is the one that was sent. A request
 /// that is not sampled keeps only the trace context: no span, no
-/// attributes, no clock read (see [zoneForUnsampledNewTraces]). A
-/// request to an ignored path gets no zone at all.
+/// attributes, no clock read; it still runs in a zone, so its calls send
+/// `traceparent` with flag `00`. A request to an ignored path gets no
+/// zone at all.
 ///
 /// It never sends a body, a cookie, session data or a header value
 /// except `User-Agent`. The query is sent with the values of hidden keys
@@ -66,7 +53,6 @@ class OtelRequestHook {
     }
     List<String>? header = req.httpHeaders['traceparent'];
     if (header == null && !tracer.sampler.sample(null)) {
-      if (!zoneForUnsampledNewTraces) return handle(req);
       return TraceScope.unsampled(null, tracer.ids).run(() => handle(req));
     }
     TraceContext? parent = header != null && header.length == 1
