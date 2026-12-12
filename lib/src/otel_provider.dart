@@ -97,6 +97,7 @@ class OtelProvider extends DoxProvider implements TracerSource {
         interval: config.exportInterval,
         batchSize: config.maxBatchSpans,
         timeout: config.exportTimeout,
+        minGap: config.minExportGap,
       ),
     );
     _tracer = tracer;

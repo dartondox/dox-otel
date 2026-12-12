@@ -47,6 +47,7 @@ class OtlpExporter {
     this.batchSize = 512,
     this.timeout = const Duration(seconds: 10),
     this.maxBackoff = const Duration(seconds: 60),
+    this.minGap = Duration.zero,
     StringSink? errors,
     Random? random,
   }) : _headers = <String, String>{
@@ -69,6 +70,9 @@ class OtlpExporter {
         throw ArgumentError.value(d.$1, d.$2, 'must be more than 0');
       }
     }
+    if (minGap.isNegative) {
+      throw ArgumentError.value(minGap, 'minGap', 'negative');
+    }
   }
 
   /// `<endpoint>/v1/traces`
@@ -84,6 +88,15 @@ class OtlpExporter {
 
   /// the longest wait after failures
   final Duration maxBackoff;
+
+  /// The shortest time from the start of one export request to the start
+  /// of the next. It caps the work of the export on the isolate that
+  /// serves requests: when spans come faster, the buffer drops the
+  /// oldest. Zero: no cap.
+  final Duration minGap;
+
+  /// [_clock] time of the start of the last export request
+  Duration? _lastSend;
 
   /// The client of the exports. Close it after [shutdown]: that ends a
   /// request that still runs.
@@ -151,7 +164,12 @@ class OtlpExporter {
     // dropped for its size: nothing to send
     if (buffer.isEmpty || _sending != null) return;
     if (buffer.length >= batchSize && _backoff == Duration.zero) {
-      if (!_soon) _schedule(Duration.zero);
+      Duration gap = _gapLeft();
+      if (gap > Duration.zero) {
+        _timer ??= _newTimer(gap);
+      } else if (!_soon) {
+        _schedule(Duration.zero);
+      }
     } else {
       _timer ??= _newTimer(_nextWait());
     }
@@ -212,7 +230,7 @@ class OtlpExporter {
     try {
       while (!buffer.isEmpty) {
         if (!await _sendBatch()) break;
-        if (buffer.length < batchSize) break;
+        if (buffer.length < batchSize || minGap > Duration.zero) break;
       }
     } finally {
       _sending = null;
@@ -223,7 +241,7 @@ class OtlpExporter {
   Duration _nextWait() {
     Duration wait;
     if (_backoff == Duration.zero) {
-      wait = buffer.length >= batchSize ? Duration.zero : interval;
+      wait = buffer.length >= batchSize ? _gapLeft() : interval;
     } else {
       // jitter: half to all of the wait
       wait = _backoff * (0.5 + _random.nextDouble() / 2);
@@ -232,11 +250,20 @@ class OtlpExporter {
     return wait < _retryAfter ? _retryAfter : wait;
   }
 
+  /// what is left of [minGap] since the last export request
+  Duration _gapLeft() {
+    Duration? last = _lastSend;
+    if (minGap == Duration.zero || last == null) return Duration.zero;
+    Duration left = minGap - (_clock.elapsed - last);
+    return left.isNegative ? Duration.zero : left;
+  }
+
   /// Sends one batch. False when it went back to the buffer for a new
   /// try. Never throws.
   Future<bool> _sendBatch() async {
     List<Span> batch = buffer.take(batchSize);
     if (batch.isEmpty) return true;
+    _lastSend = _clock.elapsed;
     Uint8List body;
     try {
       body = encoder.encode(batch);

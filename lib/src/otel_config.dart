@@ -75,6 +75,7 @@ class OtelConfig {
     this.maxQueryTextLength = 8 * 1024,
     this.exportInterval = const Duration(seconds: 5),
     this.exportTimeout = const Duration(seconds: 10),
+    this.minExportGap = Duration.zero,
     this.maxBatchSpans = 512,
     this.maxQueueSpans = 2048,
     this.maxQueueBytes = 4 * 1024 * 1024,
@@ -95,6 +96,9 @@ class OtelConfig {
         'exportInterval',
         'must be > 0',
       );
+    }
+    if (minExportGap.isNegative) {
+      throw ArgumentError.value(minExportGap, 'minExportGap', 'negative');
     }
     // 0 is "no timeout" for the HTTP client
     if (exportTimeout <= Duration.zero) {
@@ -135,6 +139,7 @@ class OtelConfig {
     int maxQueryTextLength = 8 * 1024,
     Duration exportInterval = const Duration(seconds: 5),
     Duration exportTimeout = const Duration(seconds: 10),
+    Duration minExportGap = Duration.zero,
     int maxBatchSpans = 512,
     int maxQueueSpans = 2048,
     int maxQueueBytes = 4 * 1024 * 1024,
@@ -163,6 +168,7 @@ class OtelConfig {
       maxQueryTextLength: maxQueryTextLength,
       exportInterval: exportInterval,
       exportTimeout: exportTimeout,
+      minExportGap: minExportGap,
       maxBatchSpans: maxBatchSpans,
       maxQueueSpans: maxQueueSpans,
       maxQueueBytes: maxQueueBytes,
@@ -228,6 +234,12 @@ class OtelConfig {
 
   /// the time limit of one export request
   final Duration exportTimeout;
+
+  /// The shortest time between the starts of two export requests of one
+  /// isolate. It caps the export work on the isolate that serves
+  /// requests; when spans come faster, the buffer drops the oldest and
+  /// counts them. Zero (the default): no cap.
+  final Duration minExportGap;
 
   /// the most spans in one export request
   final int maxBatchSpans;
