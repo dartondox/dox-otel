@@ -69,7 +69,9 @@ class ScheduleInstrument extends Instrument {
       addExceptionEvent(tracer, span, error, stack);
       rethrow;
     } finally {
-      if (outcome != TaskOutcome.skipped) {
+      bool skipped = outcome == TaskOutcome.skipped;
+      List<Span> held = scope.release(keep: !skipped);
+      if (!skipped) {
         TaskOutcome done = outcome ?? TaskOutcome.failed;
         span.attributes.add(
           Attribute.string('dox.schedule.outcome', done.name),
@@ -80,7 +82,7 @@ class ScheduleInstrument extends Instrument {
             span.attributes.add(const Attribute.string('error.type', 'failed'));
           }
         }
-        for (Span child in scope.held) {
+        for (Span child in held) {
           tracer.exporter.add(child);
         }
         tracer.end(span);

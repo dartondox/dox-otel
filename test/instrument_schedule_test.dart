@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:dox_cache/dox_cache.dart';
 import 'package:dox_orm/dox_orm.dart';
 import 'package:dox_otel/dox_otel.dart';
@@ -126,5 +128,48 @@ void main() {
       TaskOutcome.skipped,
     );
     expect(await t.spans(), isEmpty);
+  });
+
+  test('a child span that ends after the run is sent, not kept', () async {
+    Tracing t = await Tracing.start();
+    ScheduleInstrument tasks = ScheduleInstrument(t.tracer)..start();
+    QueryInstrument queries = QueryInstrument(t.tracer)..start();
+    addTearDown(tasks.stop);
+    addTearDown(queries.stop);
+    Completer<void> late = Completer<void>();
+    Future<void> job() async {
+      await QueryBuilder.table('items').get();
+      unawaited(
+        Future<void>.delayed(const Duration(milliseconds: 20), () async {
+          await QueryBuilder.table('items').get();
+          late.complete();
+        }),
+      );
+    }
+
+    Schedule s = Schedule();
+    ScheduledTask task = s.call('late', job).everyMinute();
+    Scheduler scheduler = Scheduler(
+      tasks: s.tasks,
+      store: CacheStore(MemoryDriver()),
+    );
+    expect(
+      await scheduler.runTask(task, DateTime.now().toUtc(), force: true),
+      TaskOutcome.ran,
+    );
+    await late.future;
+    List<Map<String, Object?>> spans = await t.spans();
+    Map<String, Object?> root = spans.singleWhere(
+      (Map<String, Object?> x) => x['name'] == 'late',
+    );
+    List<Map<String, Object?>> children = <Map<String, Object?>>[
+      for (Map<String, Object?> x in spans)
+        if (x['kind'] == 3) x,
+    ];
+    expect(children, hasLength(2));
+    expect(
+      children.map((Map<String, Object?> x) => x['parentSpanId']),
+      everyElement(root['spanId']),
+    );
   });
 }

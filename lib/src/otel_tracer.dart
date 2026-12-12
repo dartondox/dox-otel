@@ -110,10 +110,7 @@ class OtelTracer {
   /// a scheduled task run it waits for the end of the run.
   void send(Span span) {
     TraceScope? scope = TraceScope.current;
-    if (scope is HeldTraceScope) {
-      scope.hold(span);
-      return;
-    }
+    if (scope is HeldTraceScope && scope.hold(span)) return;
     exporter.add(span);
   }
 
