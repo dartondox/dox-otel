@@ -8,3 +8,8 @@
 - New: `OtlpEncoder` writes spans as the JSON body of an OTLP/HTTP export request, straight to bytes. The body has `service.name` and the `telemetry.sdk.*` values. A NaN or an infinite double is sent as text, as the protobuf JSON mapping tells.
 - New: `SpanBuffer` keeps the finished spans of one isolate, with a limit for the number of spans and for the bytes. When it is full, the oldest spans go and `dropped` counts them.
 - New: `OtlpExporter` sends the spans in batches with `dox_http_client`, from the root zone. It sends again after 408, 429, 502, 503, 504 and after no answer. It drops the batch after other statuses. It writes a maximum of one error line each minute. `shutdown()` sends what is left and waits a maximum of 5 seconds.
+- New: `OtelConfig` and `OtelInstruments`. `OtelConfig.fromEnv()` reads `OTEL_ENABLED`, `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`, `OTEL_EXPORTER_OTLP_HEADERS`, `OTEL_EXPORTER_OTLP_TRACES_HEADERS`, `OTEL_SERVICE_NAME` and `OTEL_SAMPLE_RATIO`.
+- New: `OtelProvider`. When `enabled` is false, it adds no middleware, no listener, no zone and no timer. On shutdown, it sends the spans that wait.
+- New: a global middleware makes a SERVER span for each sampled request, with the HTTP server attributes. It continues a valid `traceparent` header. It runs the request in a zone with a `TraceScope`. A request that is not sampled keeps only the trace context. A request to an ignored path gets no zone.
+- New: an error that Dox reports adds an `exception` event to the span of the request and sets the status to ERROR.
+- New: `UrlMask` sends the values of secret query fields as `REDACTED`.

@@ -1,0 +1,198 @@
+import 'package:dox_core/dox_core.dart';
+
+import 'url_mask.dart';
+
+/// Which sources make spans. All are on by default.
+class OtelInstruments {
+  const OtelInstruments({
+    this.requests = true,
+    this.queries = true,
+    this.cache = true,
+    this.redis = true,
+    this.httpClient = true,
+    this.jobs = true,
+    this.schedule = true,
+    this.views = true,
+    this.mail = true,
+  });
+
+  /// a SERVER span for each request
+  final bool requests;
+
+  /// a CLIENT span for each SQL query of dox_orm
+  final bool queries;
+
+  /// a span for each call of dox_cache
+  final bool cache;
+
+  /// a CLIENT span for each Redis command of ioredis
+  final bool redis;
+
+  /// a CLIENT span for each request of dox_http_client, and the
+  /// `traceparent` header on it
+  final bool httpClient;
+
+  /// a CONSUMER span for each job of dox_queue
+  final bool jobs;
+
+  /// a span for each run of a task of dox_scheduler
+  final bool schedule;
+
+  /// a span for each render of dox_view and dox_inertia
+  final bool views;
+
+  /// a span for each email of dox_mailer
+  final bool mail;
+}
+
+/// The settings of dox_otel.
+/// ```
+/// OtelConfig(
+///   enabled: true,
+///   endpoint: 'http://localhost:4318',
+///   ignorePaths: <String>['/health'],
+/// )
+/// ```
+/// [OtelConfig.fromEnv] reads them from `.env`.
+class OtelConfig {
+  OtelConfig({
+    this.enabled = false,
+    this.endpoint = 'http://localhost:4318',
+    String? tracesEndpoint,
+    this.headers = const <String, String>{},
+    String? serviceName,
+    this.sampleRatio = 1,
+    this.ignorePaths = const <String>[],
+    this.instruments = const OtelInstruments(),
+    this.captureQueryText = true,
+    this.hiddenQueryKeys = UrlMask.defaultHiddenKeys,
+    this.exportInterval = const Duration(seconds: 5),
+    this.exportTimeout = const Duration(seconds: 10),
+    this.maxBatchSpans = 512,
+    this.maxQueueSpans = 2048,
+    this.maxQueueBytes = 4 * 1024 * 1024,
+  }) : serviceName = serviceName ?? _appName(),
+       tracesUrl = _tracesUrl(endpoint, tracesEndpoint);
+
+  /// The settings from these `.env` keys (a key that is not set, or is
+  /// empty, gives the default):
+  /// - `OTEL_ENABLED`: `true` turns dox_otel on.
+  /// - `OTEL_EXPORTER_OTLP_ENDPOINT`: the base URL of the receiver.
+  ///   `/v1/traces` is added to it.
+  /// - `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`: the full URL of the traces,
+  ///   used as it is. It wins over the base URL.
+  /// - `OTEL_EXPORTER_OTLP_HEADERS` and
+  ///   `OTEL_EXPORTER_OTLP_TRACES_HEADERS`: `key1=value1,key2=value2`.
+  ///   A key of the second wins.
+  /// - `OTEL_SERVICE_NAME`: the `service.name`. Default: `APP_NAME`.
+  /// - `OTEL_SAMPLE_RATIO`: from 0 to 1.
+  ///
+  /// The other settings come from the arguments.
+  factory OtelConfig.fromEnv({
+    List<String> ignorePaths = const <String>[],
+    OtelInstruments instruments = const OtelInstruments(),
+    bool captureQueryText = true,
+    List<String> hiddenQueryKeys = UrlMask.defaultHiddenKeys,
+  }) {
+    return OtelConfig(
+      enabled: Env.get<bool>('OTEL_ENABLED', false),
+      endpoint: Env.get<String>(
+        'OTEL_EXPORTER_OTLP_ENDPOINT',
+        'http://localhost:4318',
+      ),
+      tracesEndpoint: Env.get<String?>('OTEL_EXPORTER_OTLP_TRACES_ENDPOINT'),
+      headers: <String, String>{
+        ...parseHeaders(Env.get<String>('OTEL_EXPORTER_OTLP_HEADERS')),
+        ...parseHeaders(Env.get<String>('OTEL_EXPORTER_OTLP_TRACES_HEADERS')),
+      },
+      serviceName: Env.get<String?>('OTEL_SERVICE_NAME'),
+      sampleRatio: Env.get<double>('OTEL_SAMPLE_RATIO', 1.0),
+      ignorePaths: ignorePaths,
+      instruments: instruments,
+      captureQueryText: captureQueryText,
+      hiddenQueryKeys: hiddenQueryKeys,
+    );
+  }
+
+  /// Off by default. When it is off, dox_otel adds nothing to the app:
+  /// no middleware, no listener, no zone, no timer.
+  final bool enabled;
+
+  /// the base URL of the OTLP/HTTP receiver
+  final String endpoint;
+
+  /// where the spans go: [endpoint] with `/v1/traces`, or the
+  /// `tracesEndpoint` as it is
+  final Uri tracesUrl;
+
+  /// headers of each export request, eg. an API key
+  final Map<String, String> headers;
+
+  /// the `service.name` of the spans
+  final String serviceName;
+
+  /// From 0 (no trace) to 1 (every trace): the part of the new traces
+  /// that is sampled. A trace with a sampled `traceparent` parent is
+  /// sampled too, but a ratio of 0 samples nothing at all.
+  final double sampleRatio;
+
+  /// Requests to these paths (and the paths under them) make no trace,
+  /// eg. a health check.
+  final List<String> ignorePaths;
+
+  final OtelInstruments instruments;
+
+  /// Send the SQL text of the queries. Their values are never sent.
+  final bool captureQueryText;
+
+  /// query fields whose values are sent as `REDACTED`, any case
+  final List<String> hiddenQueryKeys;
+
+  /// how long finished spans wait before they are sent
+  final Duration exportInterval;
+
+  /// the time limit of one export request
+  final Duration exportTimeout;
+
+  /// the most spans in one export request
+  final int maxBatchSpans;
+
+  /// the most spans that wait in each isolate; then the oldest go
+  final int maxQueueSpans;
+
+  /// about the most bytes of spans that wait in each isolate
+  final int maxQueueBytes;
+
+  static String _appName() => Env.get<String?>('APP_NAME') ?? 'unknown_service';
+
+  static Uri _tracesUrl(String endpoint, String? tracesEndpoint) {
+    if (tracesEndpoint != null) {
+      Uri url = Uri.parse(tracesEndpoint);
+      return url.path.isEmpty ? url.replace(path: '/') : url;
+    }
+    String base = endpoint.endsWith('/') ? endpoint : '$endpoint/';
+    return Uri.parse(base).resolve('v1/traces');
+  }
+
+  /// `key1=value1,key2=value2` as a map. A value may hold `=` and
+  /// spaces; percent-encoded text is decoded.
+  static Map<String, String> parseHeaders(String text) {
+    Map<String, String> out = <String, String>{};
+    for (String pair in text.split(',')) {
+      int eq = pair.indexOf('=');
+      if (eq <= 0) continue;
+      String key = _decode(pair.substring(0, eq).trim());
+      String value = _decode(pair.substring(eq + 1).trim());
+      if (key.isNotEmpty) out[key] = value;
+    }
+    return out;
+  }
+
+  static String _decode(String text) {
+    try {
+      return Uri.decodeComponent(text);
+    } catch (_) {
+      return text;
+    }
+  }
+}

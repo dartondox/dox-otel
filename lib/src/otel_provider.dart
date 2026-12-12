@@ -1,0 +1,89 @@
+import 'dart:async';
+
+import 'package:dox_core/dox_core.dart';
+import 'package:dox_http_client/dox_http_client.dart';
+
+import 'id_generator.dart';
+import 'otel_config.dart';
+import 'otel_middleware.dart';
+import 'otel_tracer.dart';
+import 'otlp_encoder.dart';
+import 'otlp_exporter.dart';
+import 'sampler.dart';
+import 'span_buffer.dart';
+import 'url_mask.dart';
+
+/// Turns on dox_otel in every isolate. Extend it in `lib/` so the
+/// generated container finds it:
+/// ```
+/// class AppOtelProvider extends OtelProvider {
+///   AppOtelProvider() : super(OtelConfig.fromEnv());
+/// }
+/// ```
+/// Each isolate gets its own IDs, buffer, exporter and HTTP client;
+/// nothing goes between isolates. When `OtelConfig.enabled` is false it
+/// adds nothing: no middleware, no listener, no zone, no timer.
+class OtelProvider extends DoxProvider {
+  OtelProvider([OtelConfig? config]) : config = config ?? OtelConfig.fromEnv();
+
+  final OtelConfig config;
+
+  OtelTracer? _tracer;
+
+  /// the tracer of this isolate; null when dox_otel is off
+  OtelTracer? get tracer => _tracer;
+
+  @override
+  void setup() {
+    if (!config.enabled) return;
+    // a second start in the same isolate (tests): the old one stops
+    _stopListening();
+    IdGenerator ids = IdGenerator();
+    OtelTracer tracer = OtelTracer(
+      ids: ids,
+      sampler: Sampler(config.sampleRatio, ids),
+      exporter: OtlpExporter(
+        url: config.tracesUrl,
+        headers: config.headers,
+        client: DoxHttpClient(timeout: config.exportTimeout),
+        encoder: OtlpEncoder(serviceName: config.serviceName),
+        buffer: SpanBuffer(
+          maxSpans: config.maxQueueSpans,
+          maxBytes: config.maxQueueBytes,
+        ),
+        interval: config.exportInterval,
+        batchSize: config.maxBatchSpans,
+        timeout: config.exportTimeout,
+      ),
+      urlMask: UrlMask(config.hiddenQueryKeys),
+      ignorePaths: config.ignorePaths,
+    );
+    _tracer = tracer;
+    if (config.instruments.requests) {
+      Dox().addGlobalMiddleware(OtelMiddleware(tracer));
+    }
+    ExceptionHandler.listen(tracer.recordException);
+  }
+
+  /// Sends the spans that wait, at most 5 seconds. Dox runs it after the
+  /// open requests are done; the exporter has its own HTTP client, so the
+  /// shutdown of other providers can not stop it.
+  @override
+  Future<void> shutdown() async {
+    OtelTracer? tracer = _tracer;
+    if (tracer == null) return;
+    _stopListening();
+    try {
+      await tracer.exporter.shutdown();
+    } finally {
+      tracer.exporter.client.close();
+    }
+  }
+
+  void _stopListening() {
+    OtelTracer? tracer = _tracer;
+    if (tracer == null) return;
+    ExceptionHandler.removeListener(tracer.recordException);
+    _tracer = null;
+  }
+}
