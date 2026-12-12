@@ -45,7 +45,7 @@ OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4318
 - Headers are a list of `OtelHeader(name, value)`, not a map.
 - Do not write your own hooks for the instrumented packages. The provider connects all instruments. Turn one off with `OtelInstruments`, for example `OtelInstruments(redis: false)`.
 - Child spans (queries, cache, Redis, HTTP client, views, mail) are made only in a sampled request, job run or task run.
-- `sampleRatio` is from 0 to 1. A ratio of 0 sends nothing. A request with a valid `traceparent` header uses the sample decision of the caller.
+- `sampleRatio` is from 0 to 1. A ratio of 0 sends nothing and adds no hook and no listener, the same as off. Then an incoming `traceparent` is not passed on. A request with a valid `traceparent` header uses the sample decision of the caller.
 - Put health check paths in `ignorePaths`.
 - `dox_otel` sends no body, no cookie, no session data and no SQL value. A list that you give to `hiddenQueryKeys` or `hiddenKeyPrefixes` replaces the default list. To add a name, give `<String>[...UrlMask.defaultHiddenKeys, 'my_key']` or `<String>[...KeyMask.defaultPrefixes, 'my_part:']`.
 - The text of an error is sent only when `captureExceptionMessage` is true.

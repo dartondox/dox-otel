@@ -178,7 +178,7 @@ A `traceparent` header that the app sets on a call stays as it is. Outside a tra
 
 - With a ratio of 1, each new trace is sampled. With a ratio of 0.1, approximately 1 of 10 new traces is sampled.
 - A request with a valid `traceparent` header uses the decision of the caller. If the caller is sampled, the request is sampled. If the caller is not sampled, the request is not sampled. Thus a trace through many services is complete or absent.
-- A ratio of 0 sends nothing, also when the caller is sampled. Use it to keep `dox_otel` on and send no spans.
+- A ratio of 0 sends nothing, also when the caller is sampled. With a ratio of 0, `dox_otel` adds no hook and no listener, the same as when it is off. Thus a request does not pass an incoming `traceparent` on to its outgoing calls.
 - A request to a path in `ignorePaths` makes no trace and gets no zone. The code in that request makes no spans.
 
 A request that is not sampled makes no span, but it keeps the trace context. Thus an outgoing call in that request sends `traceparent` with flag `00`.

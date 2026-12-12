@@ -29,8 +29,9 @@ import 'span_buffer.dart';
 /// }
 /// ```
 /// Each isolate gets its own IDs, buffer, exporter and HTTP client;
-/// nothing goes between isolates. When `OtelConfig.enabled` is false it
-/// adds nothing: no middleware, no listener, no zone, no timer.
+/// nothing goes between isolates. When `OtelConfig.enabled` is false, or
+/// `sampleRatio` is 0, it adds nothing: no hook, no listener, no zone, no
+/// timer. Then an incoming `traceparent` is not passed on either.
 class OtelProvider extends DoxProvider implements TracerSource {
   OtelProvider([OtelConfig? config]) : config = config ?? OtelConfig.fromEnv();
 
@@ -74,7 +75,9 @@ class OtelProvider extends DoxProvider implements TracerSource {
 
   @override
   void setup() {
-    if (!config.enabled) return;
+    // ratio 0: nothing can be sampled, so nothing is set up, the same as
+    // off: no hook, no listener (their hooks cost even when unsampled)
+    if (!config.enabled || config.sampleRatio == 0) return;
     // a second start in the same isolate (tests): the old one stops and
     // sends what it has, not awaited
     OtelTracer? old = _tracer;

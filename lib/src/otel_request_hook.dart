@@ -47,8 +47,9 @@ class OtelRequestHook {
   /// decision (one random number).
   FutureOr<void> around(DoxRequest req, RequestHandling handle) {
     OtelTracer? tracer = _tracerOf.tracer;
-    if (tracer == null ||
-        tracer.hasIgnoredPaths && tracer.ignores(req.uri.path)) {
+    // ratio 0 (the provider does not even put the hook in then)
+    if (tracer == null || tracer.sampler.ratio == 0) return handle(req);
+    if (tracer.hasIgnoredPaths && tracer.ignores(req.uri.path)) {
       return handle(req);
     }
     List<String>? header = req.httpHeaders['traceparent'];

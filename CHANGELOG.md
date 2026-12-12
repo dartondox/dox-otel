@@ -11,7 +11,7 @@ First version.
 - New: a CONSUMER span for each job run of `dox_queue`, and an INTERNAL span for each task run of `dox_scheduler`. Each run starts a new trace.
 - New: an error adds an `exception` event to the span and sets the status to ERROR.
 - New: W3C trace context. A request continues a valid `traceparent` header. A call with `dox_http_client` sends `traceparent` and the `tracestate` of the caller. Needs `dox_http_client` 0.0.8.
-- New: `sampleRatio` and `ignorePaths`. A ratio of 0 sends nothing. A trace with a caller uses the sample decision of the caller.
+- New: `sampleRatio` and `ignorePaths`. A ratio of 0 sends nothing and adds no hook and no listener, the same as off. A trace with a caller uses the sample decision of the caller.
 - New: secrets stay in the app. `dox_otel` sends no body, no cookie, no session data and no SQL value. Literals in raw SQL become `?`. If the end of a part of the SQL text is not sure for the database driver, all the remaining text becomes one `?`. Secret query values in URLs and the secret part of cache keys become `REDACTED`. `exception.message` is sent only when `captureExceptionMessage` is on.
 - New: the export sends batches from a buffer in each isolate. The buffer has a limit for spans and for bytes. A failed export is sent again after 408, 429, 502, 503, 504 and after no answer. The export does not follow a redirect. The shutdown sends the spans that remain and waits a maximum of 5 seconds.
 - New: `OtelInstruments` turns each source of spans on or off.
