@@ -250,4 +250,18 @@ void main() {
       );
     },
   );
+
+  test(
+    'an error while the answer is sent: 500, ERROR, exception event',
+    () async {
+      TestResponse res = await client.get('/not-json');
+      expect(res.status, 500);
+      Map<String, Object?> s = (await waitSpans('/not-json', 1)).single;
+      expect((s['status'] as Map<String, Object?>)['code'], 2);
+      expect(attributesOf(s)['http.response.status_code'], '500');
+      Map<String, Object?> event =
+          (s['events'] as List<Object?>).single as Map<String, Object?>;
+      expect(event['name'], 'exception');
+    },
+  );
 }

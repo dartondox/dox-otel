@@ -12,6 +12,7 @@ class TestRouter extends Router {
     Route.get('boom', boom);
     Route.get('health', health);
     Route.get('missing', missing);
+    Route.get('not-json', notJson);
   }
 
   static final Random _random = Random();
@@ -43,6 +44,11 @@ class TestRouter extends Router {
       TraceScope.current == null ? 'no zone' : 'zone';
 
   DoxResponse missing(DoxRequest req) => response('nothing').statusCode(404);
+
+  /// a value that is not JSON: the error comes while the answer is sent
+  Map<String, Object> notJson(DoxRequest req) => <String, Object>{
+    'a': Object(),
+  };
 }
 
 /// an app of the tests, with dox_otel on and sending to [endpoint]
