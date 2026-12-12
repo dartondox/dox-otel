@@ -3,6 +3,7 @@ library;
 
 export 'src/id_generator.dart';
 export 'src/key_mask.dart';
+export 'src/otel_header.dart';
 export 'src/otel_config.dart';
 export 'src/otel_provider.dart';
 export 'src/otel_tracer.dart';

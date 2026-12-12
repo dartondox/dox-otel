@@ -25,7 +25,7 @@ class Setup {
     Duration interval = const Duration(milliseconds: 50),
     int batchSize = 512,
     SpanBuffer? buffer,
-    Map<String, String> headers = const <String, String>{},
+    List<OtelHeader> headers = const <OtelHeader>[],
   }) : client = DoxHttpClient() {
     exporter = OtlpExporter(
       url: url,
@@ -58,7 +58,7 @@ void main() {
   test('a POST of JSON to /v1/traces with the config headers', () async {
     Setup s = Setup(
       receiver.tracesUrl,
-      headers: <String, String>{'x-api-key': 'k1'},
+      headers: const <OtelHeader>[OtelHeader('x-api-key', 'k1')],
     );
     for (int i = 0; i < 3; i++) {
       s.exporter.add(newSpan('s$i'));

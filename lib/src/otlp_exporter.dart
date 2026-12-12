@@ -6,6 +6,7 @@ import 'dart:typed_data';
 import 'package:dox_core/dox_core.dart' show JSON;
 import 'package:dox_http_client/dox_http_client.dart';
 
+import 'otel_header.dart';
 import 'otlp_encoder.dart';
 import 'span.dart';
 import 'span_buffer.dart';
@@ -28,8 +29,8 @@ import 'span_buffer.dart';
 /// - 408, 429, 502, 503, 504 and no answer: the batch goes back to the
 ///   buffer (within its limits) and is sent again after a wait. The wait
 ///   doubles after each failure, from [interval] to [maxBackoff], with
-///   random jitter. A `Retry-After` in seconds is a longer wait, up to 5
-///   minutes; a `Retry-After` date is not read.
+///   random jitter. A `Retry-After` in seconds is the shortest wait, up
+///   to 5 minutes; a `Retry-After` date is not read.
 /// - any other status: the batch is dropped and counted.
 ///
 /// A failed export never throws into the app. It writes at most one line
@@ -37,7 +38,7 @@ import 'span_buffer.dart';
 class OtlpExporter {
   OtlpExporter({
     required this.url,
-    Map<String, String> headers = const <String, String>{},
+    List<OtelHeader> headers = const <OtelHeader>[],
     required this.client,
     required this.encoder,
     required this.buffer,
@@ -48,11 +49,22 @@ class OtlpExporter {
     StringSink? errors,
     Random? random,
   }) : _headers = <String, String>{
-         ...headers,
+         for (OtelHeader h in headers) h.name: h.value,
          'content-type': 'application/json',
        },
        _errors = errors ?? stderr,
-       _random = random ?? Random();
+       _random = random ?? Random() {
+    if (batchSize < 1) {
+      throw ArgumentError.value(batchSize, 'batchSize', 'must be 1 or more');
+    }
+    for ((Duration, String) d in <(Duration, String)>[
+      (interval, 'interval'),
+      (timeout, 'timeout'),
+      (maxBackoff, 'maxBackoff'),
+    ]) {
+      if (d.$1.isNegative) throw ArgumentError.value(d.$1, d.$2, 'negative');
+    }
+  }
 
   /// `<endpoint>/v1/traces`
   final Uri url;
@@ -95,6 +107,10 @@ class OtlpExporter {
   /// 0 after a success, else the wait before the next try
   Duration _backoff = Duration.zero;
 
+  /// the `Retry-After` of the last failure: the next try waits at least
+  /// this long
+  Duration _retryAfter = Duration.zero;
+
   bool _closed = false;
 
   final Stopwatch _clock = Stopwatch()..start();
@@ -114,6 +130,9 @@ class OtlpExporter {
   /// the spans that wait
   int get pending => buffer.length;
 
+  /// true while a timer for the next send is set
+  bool get hasTimer => _timer != null;
+
   /// Puts [span] in the buffer. It never waits and never throws.
   void add(Span span) {
     if (_closed) {
@@ -121,7 +140,8 @@ class OtlpExporter {
       return;
     }
     buffer.add(span);
-    if (_sending != null) return;
+    // dropped for its size: nothing to send
+    if (buffer.isEmpty || _sending != null) return;
     if (buffer.length >= batchSize && _backoff == Duration.zero) {
       if (!_soon) _schedule(Duration.zero);
     } else {
@@ -147,7 +167,7 @@ class OtlpExporter {
     if (left > 0) {
       _dropped += left;
       buffer.take(left);
-      _write('$left spans were not sent at shutdown');
+      _write('$left spans were not sent at shutdown', always: true);
     }
   }
 
@@ -196,8 +216,9 @@ class OtlpExporter {
     if (_backoff == Duration.zero) {
       return buffer.length >= batchSize ? Duration.zero : interval;
     }
-    // jitter: half to all of the wait
-    return _backoff * (0.5 + _random.nextDouble() / 2);
+    // jitter: half to all of the wait, never below a Retry-After
+    Duration wait = _backoff * (0.5 + _random.nextDouble() / 2);
+    return wait < _retryAfter ? _retryAfter : wait;
   }
 
   /// Sends one batch. False when it went back to the buffer for a new
@@ -227,7 +248,8 @@ class OtlpExporter {
     int status = res.statusCode;
     if (status >= 200 && status < 300) {
       _backoff = Duration.zero;
-      int rejected = _rejected(res);
+      _retryAfter = Duration.zero;
+      int rejected = _rejected(res).clamp(0, batch.length);
       exported += batch.length - rejected;
       if (rejected > 0) {
         _drop(rejected, 'the receiver rejected $rejected spans');
@@ -250,7 +272,8 @@ class OtlpExporter {
   /// [batch] goes back for a new try; after [shutdown] there is none
   void _retry(List<Span> batch, String? retryAfter, String why) {
     if (_closed) {
-      _drop(batch.length, '$why; shutdown, the batch is dropped');
+      _dropped += batch.length;
+      _write('$why; shutdown, the batch is dropped', always: true);
       return;
     }
     buffer.putBack(batch);
@@ -262,13 +285,12 @@ class OtlpExporter {
   void _failed(String? retryAfter) {
     Duration next = _backoff == Duration.zero ? interval : _backoff * 2;
     if (next > maxBackoff) next = maxBackoff;
-    int? seconds = retryAfter == null ? null : int.tryParse(retryAfter.trim());
-    if (seconds != null && seconds > 0) {
-      Duration asked = Duration(seconds: seconds);
-      if (asked > _maxRetryAfter) asked = _maxRetryAfter;
-      if (asked > next) next = asked;
-    }
     _backoff = next;
+    int? seconds = retryAfter == null ? null : int.tryParse(retryAfter.trim());
+    Duration asked = seconds != null && seconds > 0
+        ? Duration(seconds: seconds)
+        : Duration.zero;
+    _retryAfter = asked > _maxRetryAfter ? _maxRetryAfter : asked;
   }
 
   /// `partialSuccess.rejectedSpans` of a 2xx answer, or 0
@@ -288,11 +310,11 @@ class OtlpExporter {
     return 0;
   }
 
-  /// one line to [_errors], at most once per minute
-  void _write(String line) {
+  /// one line to [_errors], at most once per minute unless [always]
+  void _write(String line, {bool always = false}) {
     Duration now = _clock.elapsed;
     Duration? last = _lastReport;
-    if (last != null && now - last < _reportEvery) return;
+    if (!always && last != null && now - last < _reportEvery) return;
     _lastReport = now;
     try {
       _errors.writeln('[dox_otel] $line (dropped so far: $dropped)');

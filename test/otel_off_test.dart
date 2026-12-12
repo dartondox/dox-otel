@@ -48,10 +48,10 @@ void main() {
       OtelConfig.parseHeaders(
         'x-sentry-auth=sentry sentry_key=abc, dd-api-key=k%2C1,bad',
       ),
-      <String, String>{
-        'x-sentry-auth': 'sentry sentry_key=abc',
-        'dd-api-key': 'k,1',
-      },
+      const <OtelHeader>[
+        OtelHeader('x-sentry-auth', 'sentry sentry_key=abc'),
+        OtelHeader('dd-api-key', 'k,1'),
+      ],
     );
     expect(OtelConfig().enabled, isFalse);
     expect(OtelConfig(serviceName: 'svc').serviceName, 'svc');

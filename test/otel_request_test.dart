@@ -208,7 +208,7 @@ void main() {
     expect(s['name'], 'GET /boom');
     Map<String, Object?> status = s['status'] as Map<String, Object?>;
     expect(status['code'], 2);
-    expect(status['message'], contains('boom here'));
+    expect(status.containsKey('message'), isFalse);
     Map<String, Object?> a = attributesOf(s);
     expect(a['http.response.status_code'], '500');
     expect(a['error.type'], 'StateError');
@@ -217,7 +217,7 @@ void main() {
     expect(event['name'], 'exception');
     Map<String, Object?> e = attributesOf(event);
     expect(e['exception.type'], 'StateError');
-    expect(e['exception.message'], contains('boom here'));
+    expect(e.containsKey('exception.message'), isFalse);
     expect(e['exception.stacktrace'], contains('app.dart'));
   });
 

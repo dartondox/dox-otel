@@ -10,6 +10,7 @@ class Tracing {
 
   static Future<Tracing> start([
     OtelConfig Function(String endpoint)? make,
+    SpanBuffer? buffer,
   ]) async {
     Receiver receiver = await Receiver.start();
     String endpoint = '${receiver.endpoint}';
@@ -25,7 +26,7 @@ class Tracing {
         url: config.tracesUrl,
         client: DoxHttpClient(),
         encoder: OtlpEncoder(serviceName: 'test'),
-        buffer: SpanBuffer(),
+        buffer: buffer ?? SpanBuffer(),
         interval: const Duration(hours: 1),
       ),
     );

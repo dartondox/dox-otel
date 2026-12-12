@@ -20,3 +20,7 @@
 - New: a CLIENT span for each request of dox_http_client, with the URL in `url.full` (no user info, no fragment, secret query values hidden). A 4xx, a 5xx or no answer sets the status to ERROR. The export request makes no span.
 - New: an INTERNAL span for each render of dox_view and dox_inertia, named after the template or the component. The data is never sent.
 - New: an INTERNAL span `mail send` for each email of dox_mailer and `notification send` for each notification. No address, subject or body is sent.
+- Change: an `exception` event always has `exception.type` and the cut stack trace (16 KB). `exception.message` is sent only when `captureExceptionMessage` is on (default off), and the error text is never the status message. The text of a database error can hold the values of a row.
+- Change: `OtelConfig` and `OtlpExporter` refuse numbers out of range (a batch size under 1, a negative time, a sample ratio out of 0 to 1).
+- Change: headers are a list of `OtelHeader`, not a map.
+- Fix: `rejectedSpans` larger than the batch is clamped. A `Retry-After` is the shortest wait. A span that the buffer drops for its size sets no timer. The shutdown line about spans that were not sent is always written. A second `setup()` in one isolate keeps one middleware and stops the old exporter.

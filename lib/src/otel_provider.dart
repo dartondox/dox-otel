@@ -29,24 +29,31 @@ import 'span_buffer.dart';
 /// Each isolate gets its own IDs, buffer, exporter and HTTP client;
 /// nothing goes between isolates. When `OtelConfig.enabled` is false it
 /// adds nothing: no middleware, no listener, no zone, no timer.
-class OtelProvider extends DoxProvider {
+class OtelProvider extends DoxProvider implements TracerSource {
   OtelProvider([OtelConfig? config]) : config = config ?? OtelConfig.fromEnv();
 
   final OtelConfig config;
 
   OtelTracer? _tracer;
 
+  /// one middleware for the life of the provider: it reads [tracer]
+  late final OtelMiddleware _middleware = OtelMiddleware(this);
+
   /// the started instruments of this isolate
   List<Instrument> _instruments = const <Instrument>[];
 
   /// the tracer of this isolate; null when dox_otel is off
+  @override
   OtelTracer? get tracer => _tracer;
 
   @override
   void setup() {
     if (!config.enabled) return;
-    // a second start in the same isolate (tests): the old one stops
+    // a second start in the same isolate (tests): the old one stops and
+    // sends what it has, not awaited
+    OtelTracer? old = _tracer;
     _stopListening();
+    if (old != null) unawaited(_close(old));
     IdGenerator ids = IdGenerator();
     OtelTracer tracer = OtelTracer(
       config: config,
@@ -68,7 +75,7 @@ class OtelProvider extends DoxProvider {
     );
     _tracer = tracer;
     if (config.instruments.requests) {
-      Dox().addGlobalMiddleware(OtelMiddleware(tracer));
+      Dox().addGlobalMiddleware(_middleware);
     }
     ExceptionHandler.listen(tracer.recordException);
     _instruments = instrumentsOf(config.instruments, tracer);
@@ -104,6 +111,10 @@ class OtelProvider extends DoxProvider {
     OtelTracer? tracer = _tracer;
     if (tracer == null) return;
     _stopListening();
+    await _close(tracer);
+  }
+
+  static Future<void> _close(OtelTracer tracer) async {
     try {
       await tracer.exporter.shutdown();
     } finally {

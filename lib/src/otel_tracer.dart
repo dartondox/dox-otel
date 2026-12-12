@@ -56,24 +56,33 @@ class OtelTracer {
 
   /// Adds an `exception` event to the live span of the current trace and
   /// sets its status to ERROR, after the OpenTelemetry exception
-  /// conventions. Outside a sampled trace, or after the span ended, it
+  /// conventions: `exception.type` and `error.type` always, the cut stack
+  /// trace, and `exception.message` only with `captureExceptionMessage`
+  /// (the text of an error can hold values). The error text is never the
+  /// status message. Outside a sampled trace, or after the span ended, it
   /// does nothing. For `ExceptionHandler.listen`; it never throws.
   void recordException(Object error, StackTrace stackTrace) {
     Span? span = TraceScope.current?.span;
     if (span == null || span.endMicros != 0) return;
     try {
       String type = error.runtimeType.toString();
-      String message = cut(error.toString(), config.maxExceptionMessageLength);
-      String stack = cut(stackTrace.toString(), config.maxStackTraceLength);
-      span.addEvent(
-        SpanEvent('exception', now(), <Attribute>[
-          Attribute.string('exception.type', type),
-          Attribute.string('exception.message', message),
-          Attribute.string('exception.stacktrace', stack),
-        ]),
+      List<Attribute> a = <Attribute>[Attribute.string('exception.type', type)];
+      if (config.captureExceptionMessage) {
+        a.add(
+          Attribute.string(
+            'exception.message',
+            cut(error.toString(), config.maxExceptionMessageLength),
+          ),
+        );
+      }
+      a.add(
+        Attribute.string(
+          'exception.stacktrace',
+          cut(stackTrace.toString(), config.maxStackTraceLength),
+        ),
       );
+      span.addEvent(SpanEvent('exception', now(), a));
       span.status = SpanStatus.error;
-      span.statusMessage = message;
       if (!hasAttribute(span, 'error.type')) {
         span.attributes.add(Attribute.string('error.type', type));
       }

@@ -1,6 +1,7 @@
 import 'package:dox_core/dox_core.dart';
 
 import 'key_mask.dart';
+import 'otel_header.dart';
 import 'url_mask.dart';
 
 /// Which sources make spans. All are on by default.
@@ -60,7 +61,7 @@ class OtelConfig {
     this.enabled = false,
     this.endpoint = 'http://localhost:4318',
     String? tracesEndpoint,
-    this.headers = const <String, String>{},
+    this.headers = const <OtelHeader>[],
     String? serviceName,
     this.sampleRatio = 1,
     this.ignorePaths = const <String>[],
@@ -68,8 +69,9 @@ class OtelConfig {
     this.captureQueryText = true,
     this.hiddenQueryKeys = UrlMask.defaultHiddenKeys,
     this.hiddenKeyPrefixes = KeyMask.defaultPrefixes,
+    this.captureExceptionMessage = false,
     this.maxExceptionMessageLength = 4096,
-    this.maxStackTraceLength = 32 * 1024,
+    this.maxStackTraceLength = 16 * 1024,
     this.maxQueryTextLength = 8 * 1024,
     this.exportInterval = const Duration(seconds: 5),
     this.exportTimeout = const Duration(seconds: 10),
@@ -77,7 +79,29 @@ class OtelConfig {
     this.maxQueueSpans = 2048,
     this.maxQueueBytes = 4 * 1024 * 1024,
   }) : serviceName = serviceName ?? _appName(),
-       tracesUrl = _tracesUrl(endpoint, tracesEndpoint);
+       tracesUrl = _tracesUrl(endpoint, tracesEndpoint) {
+    if (!(sampleRatio >= 0 && sampleRatio <= 1)) {
+      throw ArgumentError.value(sampleRatio, 'sampleRatio', 'must be 0 to 1');
+    }
+    _atLeast(maxBatchSpans, 1, 'maxBatchSpans');
+    _atLeast(maxQueueSpans, 1, 'maxQueueSpans');
+    _atLeast(maxQueueBytes, 1, 'maxQueueBytes');
+    _atLeast(maxExceptionMessageLength, 0, 'maxExceptionMessageLength');
+    _atLeast(maxStackTraceLength, 0, 'maxStackTraceLength');
+    _atLeast(maxQueryTextLength, 0, 'maxQueryTextLength');
+    if (exportInterval.isNegative) {
+      throw ArgumentError.value(exportInterval, 'exportInterval', 'negative');
+    }
+    if (exportTimeout.isNegative) {
+      throw ArgumentError.value(exportTimeout, 'exportTimeout', 'negative');
+    }
+  }
+
+  static void _atLeast(int value, int min, String name) {
+    if (value < min) {
+      throw ArgumentError.value(value, name, 'must be $min or more');
+    }
+  }
 
   /// The settings from these `.env` keys (a key that is not set, or is
   /// empty, gives the default):
@@ -106,10 +130,10 @@ class OtelConfig {
         'http://localhost:4318',
       ),
       tracesEndpoint: Env.get<String?>('OTEL_EXPORTER_OTLP_TRACES_ENDPOINT'),
-      headers: <String, String>{
-        ...parseHeaders(Env.get<String>('OTEL_EXPORTER_OTLP_HEADERS')),
-        ...parseHeaders(Env.get<String>('OTEL_EXPORTER_OTLP_TRACES_HEADERS')),
-      },
+      headers: mergeHeaders(
+        parseHeaders(Env.get<String>('OTEL_EXPORTER_OTLP_HEADERS')),
+        parseHeaders(Env.get<String>('OTEL_EXPORTER_OTLP_TRACES_HEADERS')),
+      ),
       serviceName: Env.get<String?>('OTEL_SERVICE_NAME'),
       sampleRatio: Env.get<double>('OTEL_SAMPLE_RATIO', 1.0),
       ignorePaths: ignorePaths,
@@ -131,7 +155,7 @@ class OtelConfig {
   final Uri tracesUrl;
 
   /// headers of each export request, eg. an API key
-  final Map<String, String> headers;
+  final List<OtelHeader> headers;
 
   /// the `service.name` of the spans
   final String serviceName;
@@ -157,6 +181,11 @@ class OtelConfig {
   /// `cache` session driver, the `RateLimit` counters, the login
   /// throttle of dox_auth) are sent as the part and `REDACTED`.
   final List<String> hiddenKeyPrefixes;
+
+  /// Send the text of an error as `exception.message`. Off by default:
+  /// the text of a database error can hold the values of a row. The
+  /// type of the error is always sent.
+  final bool captureExceptionMessage;
 
   /// the most characters of `exception.message`; the rest is cut
   final int maxExceptionMessageLength;
@@ -195,16 +224,32 @@ class OtelConfig {
 
   /// `key1=value1,key2=value2` as a map. A value may hold `=` and
   /// spaces; percent-encoded text is decoded.
-  static Map<String, String> parseHeaders(String text) {
-    Map<String, String> out = <String, String>{};
+  static List<OtelHeader> parseHeaders(String text) {
+    List<OtelHeader> out = <OtelHeader>[];
     for (String pair in text.split(',')) {
       int eq = pair.indexOf('=');
       if (eq <= 0) continue;
       String key = _decode(pair.substring(0, eq).trim());
       String value = _decode(pair.substring(eq + 1).trim());
-      if (key.isNotEmpty) out[key] = value;
+      if (key.isNotEmpty) out.add(OtelHeader(key, value));
     }
     return out;
+  }
+
+  /// [base] and [more]; a header of [more] wins over one of [base] with
+  /// the same name, in any case
+  static List<OtelHeader> mergeHeaders(
+    List<OtelHeader> base,
+    List<OtelHeader> more,
+  ) {
+    Set<String> names = <String>{
+      for (OtelHeader h in more) h.name.toLowerCase(),
+    };
+    return <OtelHeader>[
+      for (OtelHeader h in base)
+        if (!names.contains(h.name.toLowerCase())) h,
+      ...more,
+    ];
   }
 
   static String _decode(String text) {

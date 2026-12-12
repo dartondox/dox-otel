@@ -18,12 +18,17 @@ import 'trace_scope.dart';
 /// trace context: no span, no attributes, no clock read. A request to an
 /// ignored path gets no zone at all.
 ///
-/// It never sends a body, a cookie, a header value or session data. The
-/// query is sent with the values of hidden keys as `REDACTED`.
+/// It never sends a body, a cookie, session data or a header value
+/// except `User-Agent`. The query is sent with the values of hidden keys
+/// as `REDACTED`.
+///
+/// One instance per provider: it reads the tracer of the provider at
+/// each request, so a second `setup()` in one isolate changes the tracer
+/// and does not add a second middleware.
 class OtelMiddleware implements IDoxNextMiddleware {
-  OtelMiddleware(this._tracer);
+  OtelMiddleware(this._tracerOf);
 
-  final OtelTracer _tracer;
+  final TracerSource _tracerOf;
 
   /// the methods of RFC 9110 and PATCH; others are `_OTHER`
   static const Set<String> _knownMethods = <String>{
@@ -40,8 +45,8 @@ class OtelMiddleware implements IDoxNextMiddleware {
 
   @override
   Future<DoxResponse> handle(DoxRequest req, Next next) {
-    OtelTracer tracer = _tracer;
-    if (tracer.ignores(req.uri.path)) return next();
+    OtelTracer? tracer = _tracerOf.tracer;
+    if (tracer == null || tracer.ignores(req.uri.path)) return next();
     TraceContext? parent = TraceContext.parse(_one(req, 'traceparent'));
     // the tracestate of a caller whose traceparent is not valid is not read
     String? state = parent == null ? null : _joined(req, 'tracestate');
@@ -60,10 +65,16 @@ class OtelMiddleware implements IDoxNextMiddleware {
       kind: SpanKind.server,
       startMicros: tracer.now(),
     );
-    return _traced(req, next, TraceScope.sampled(span, traceState: state));
+    return _traced(
+      tracer,
+      req,
+      next,
+      TraceScope.sampled(span, traceState: state),
+    );
   }
 
   Future<DoxResponse> _traced(
+    OtelTracer tracer,
     DoxRequest req,
     Next next,
     TraceScope scope,
@@ -74,11 +85,11 @@ class OtelMiddleware implements IDoxNextMiddleware {
       res = answer;
       return answer;
     } finally {
-      _end(req, res, scope.span!);
+      _end(tracer, req, res, scope.span!);
     }
   }
 
-  void _end(DoxRequest req, DoxResponse? res, Span span) {
+  void _end(OtelTracer tracer, DoxRequest req, DoxResponse? res, Span span) {
     try {
       int status = res == null ? 500 : _statusOf(res);
       String method = req.method;
@@ -92,7 +103,7 @@ class OtelMiddleware implements IDoxNextMiddleware {
       Uri uri = req.uri;
       a.add(Attribute.string('url.path', uri.path));
       if (uri.query.isNotEmpty) {
-        a.add(Attribute.string('url.query', _tracer.urlMask.query(uri.query)));
+        a.add(Attribute.string('url.query', tracer.urlMask.query(uri.query)));
       }
       a.add(Attribute.string('url.scheme', req.scheme()));
       if (route.isNotEmpty) a.add(Attribute.string('http.route', route));
@@ -112,7 +123,7 @@ class OtelMiddleware implements IDoxNextMiddleware {
     } catch (_) {
       // the span still goes, with what it has
     }
-    _tracer.end(span);
+    tracer.end(span);
   }
 
   /// the one value of the header [name]; null when it is missing or
@@ -139,4 +150,9 @@ class OtelMiddleware implements IDoxNextMiddleware {
     if (content is Error || content is Exception) return 500;
     return 200;
   }
+}
+
+/// gives the tracer of this isolate, or null when there is none
+abstract interface class TracerSource {
+  OtelTracer? get tracer;
 }

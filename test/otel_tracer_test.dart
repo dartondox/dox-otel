@@ -9,6 +9,7 @@ void main() {
       (String endpoint) => OtelConfig(
         enabled: true,
         endpoint: endpoint,
+        captureExceptionMessage: true,
         maxExceptionMessageLength: 10,
         maxStackTraceLength: 20,
       ),
@@ -26,7 +27,10 @@ void main() {
     Map<String, Object?> a = attributesOf(event);
     expect(a['exception.message'], hasLength(10));
     expect(a['exception.stacktrace'], 's' * 20);
-    expect((span['status'] as Map<String, Object?>)['message'], hasLength(10));
+    expect(
+      (span['status'] as Map<String, Object?>).containsKey('message'),
+      isFalse,
+    );
   });
 
   test('cut keeps a surrogate pair whole', () {
