@@ -1,6 +1,7 @@
 import 'package:dox_cache/dox_cache.dart';
 import 'package:dox_orm/dox_orm.dart';
 import 'package:dox_otel/dox_otel.dart';
+import 'package:dox_otel/src/instruments/cache_instrument.dart';
 import 'package:dox_otel/src/instruments/query_instrument.dart';
 import 'package:dox_otel/src/instruments/schedule_instrument.dart';
 import 'package:dox_scheduler/dox_scheduler.dart';
@@ -99,6 +100,30 @@ void main() {
     expect(
       await scheduler.runTask(ok, DateTime.now().toUtc(), force: true),
       TaskOutcome.ran,
+    );
+    expect(await t.spans(), isEmpty);
+  });
+
+  test('a run that a filter skips sends nothing, also not the cache call '
+      'of the filter', () async {
+    Tracing t = await Tracing.start();
+    ScheduleInstrument tasks = ScheduleInstrument(t.tracer)..start();
+    CacheInstrument cache = CacheInstrument(t.tracer)..start();
+    addTearDown(tasks.stop);
+    addTearDown(cache.stop);
+    CacheStore store = CacheStore(MemoryDriver());
+    Schedule s = Schedule();
+    ScheduledTask task = s
+        .call('report', report)
+        .everyMinute()
+        .when(() async => await store.get('feature:report') != null);
+    Scheduler scheduler = Scheduler(
+      tasks: s.tasks,
+      store: CacheStore(MemoryDriver()),
+    );
+    expect(
+      await scheduler.runTask(task, DateTime.now().toUtc()),
+      TaskOutcome.skipped,
     );
     expect(await t.spans(), isEmpty);
   });

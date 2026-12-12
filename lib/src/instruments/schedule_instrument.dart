@@ -1,5 +1,6 @@
 import 'package:dox_scheduler/dox_scheduler.dart';
 
+import '../held_scope.dart';
 import '../otel_tracer.dart';
 import '../span.dart';
 import '../trace_scope.dart';
@@ -9,8 +10,8 @@ import 'instrument.dart';
 /// the task, as the root of a new trace with its own sample decision, so
 /// the queries of the task sit below it. There is no OpenTelemetry
 /// convention for a scheduled task: the outcome is `dox.schedule.outcome`
-/// (`ran` or `failed`). A run that a filter or a lock skipped sends no
-/// span. A failed run is ERROR, with an `exception` event when the task
+/// (`ran` or `failed`). The child spans of a run wait until it ends; a
+/// run that a filter or a lock skipped sends no span at all. A failed run is ERROR, with an `exception` event when the task
 /// threw.
 ///
 /// Uses `Scheduler.around` (one slot, kept as in `RedisInstrument`) and
@@ -53,9 +54,14 @@ class ScheduleInstrument extends Instrument {
     }
     Span? span = tracer.startRoot(task.name, SpanKind.internal);
     if (span == null) return TraceScope.unsampled(null, tracer.ids).run(run);
+    HeldTraceScope scope = HeldTraceScope(
+      span,
+      maxSpans: tracer.exporter.buffer.maxSpans,
+      maxBytes: tracer.exporter.buffer.maxBytes,
+    );
     TaskOutcome? outcome;
     try {
-      TaskOutcome result = await TraceScope.sampled(span).run(run);
+      TaskOutcome result = await scope.run(run);
       outcome = result;
       return result;
     } catch (error, stack) {
@@ -72,6 +78,9 @@ class ScheduleInstrument extends Instrument {
           if (!OtelTracer.hasAttribute(span, 'error.type')) {
             span.attributes.add(const Attribute.string('error.type', 'failed'));
           }
+        }
+        for (Span child in scope.held) {
+          tracer.exporter.add(child);
         }
         tracer.end(span);
       }

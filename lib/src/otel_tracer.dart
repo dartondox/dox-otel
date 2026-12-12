@@ -1,3 +1,4 @@
+import 'held_scope.dart';
 import 'id_generator.dart';
 import 'key_mask.dart';
 import 'otel_config.dart';
@@ -133,8 +134,16 @@ class OtelTracer {
     );
   }
 
-  /// puts the finished [span] in the buffer of the export
-  void send(Span span) => exporter.add(span);
+  /// Puts the finished child [span] in the buffer of the export; inside
+  /// a scheduled task run it waits for the end of the run.
+  void send(Span span) {
+    TraceScope? scope = TraceScope.current;
+    if (scope is HeldTraceScope) {
+      scope.hold(span);
+      return;
+    }
+    exporter.add(span);
+  }
 
   /// [text] cut to at most [max] UTF-16 units, not inside a surrogate
   /// pair
