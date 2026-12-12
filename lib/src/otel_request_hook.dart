@@ -1,6 +1,10 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:dox_core/dox_core.dart';
+import 'package:dox_core/router/route_data.dart';
+import 'package:dox_core/server/dox_server.dart';
+import 'package:dox_core/utils/utils.dart' show requestPath;
 
 import 'otel_tracer.dart';
 import 'span.dart';
@@ -29,18 +33,31 @@ class OtelRequestHook {
 
   final TracerSource _tracerOf;
 
-  /// the methods of RFC 9110 and PATCH; others are `_OTHER`
-  static const Set<String> _knownMethods = <String>{
-    'GET',
-    'HEAD',
-    'POST',
-    'PUT',
-    'DELETE',
-    'CONNECT',
-    'OPTIONS',
-    'TRACE',
-    'PATCH',
+  /// the `http.request.method` of each method of RFC 9110 and PATCH;
+  /// others are `_OTHER`
+  static const Map<String, Attribute> _methods = <String, Attribute>{
+    'GET': Attribute.string('http.request.method', 'GET'),
+    'HEAD': Attribute.string('http.request.method', 'HEAD'),
+    'POST': Attribute.string('http.request.method', 'POST'),
+    'PUT': Attribute.string('http.request.method', 'PUT'),
+    'DELETE': Attribute.string('http.request.method', 'DELETE'),
+    'CONNECT': Attribute.string('http.request.method', 'CONNECT'),
+    'OPTIONS': Attribute.string('http.request.method', 'OPTIONS'),
+    'TRACE': Attribute.string('http.request.method', 'TRACE'),
+    'PATCH': Attribute.string('http.request.method', 'PATCH'),
   };
+
+  static const Attribute _other = Attribute.string(
+    'http.request.method',
+    '_OTHER',
+  );
+  static const Attribute _http = Attribute.string('url.scheme', 'http');
+  static const Attribute _https = Attribute.string('url.scheme', 'https');
+
+  /// the span name of each route, for the method it was made for
+  static final Expando<(String, String)> _names = Expando<(String, String)>(
+    'dox_otel span name',
+  );
 
   /// For `DoxRequest.around`. The cheapest path comes first: a new trace
   /// that is not sampled needs only the header lookup and the sample
@@ -49,7 +66,8 @@ class OtelRequestHook {
     OtelTracer? tracer = _tracerOf.tracer;
     // ratio 0 (the provider does not even put the hook in then)
     if (tracer == null || tracer.sampler.ratio == 0) return handle(req);
-    if (tracer.hasIgnoredPaths && tracer.ignores(req.uri.path)) {
+    if (tracer.hasIgnoredPaths &&
+        tracer.ignores(requestPath(req.httpRequest))) {
       return handle(req);
     }
     List<String>? header = req.httpHeaders['traceparent'];
@@ -94,30 +112,35 @@ class OtelRequestHook {
 
   void _end(OtelTracer tracer, DoxRequest req, Span span) {
     try {
+      HttpRequest raw = req.httpRequest;
       // the status that was sent, also of an error answer
-      int status = req.httpRequest.response.statusCode;
+      int status = raw.response.statusCode;
       String method = req.method;
-      bool known = _knownMethods.contains(method);
-      String route = req.route.path;
+      Attribute? methodAttribute = _methods[method];
+      RouteData route = req.route;
+      String pattern = route.path;
       List<Attribute> a = span.attributes;
-      a.add(Attribute.string('http.request.method', known ? method : '_OTHER'));
-      if (!known) {
+      a.add(methodAttribute ?? _other);
+      if (methodAttribute == null) {
         a.add(Attribute.string('http.request.method_original', method));
       }
-      Uri uri = req.uri;
-      a.add(Attribute.string('url.path', uri.path));
-      if (uri.query.isNotEmpty) {
-        a.add(Attribute.string('url.query', tracer.urlMask.query(uri.query)));
+      // the path and the query as they came, with no Uri when the server
+      // can give them
+      a.add(Attribute.string('url.path', requestPath(raw)));
+      String query = DoxServer.adapter.plainQuery(raw) ?? req.uri.query;
+      if (query.isNotEmpty) {
+        a.add(Attribute.string('url.query', tracer.urlMask.query(query)));
       }
-      a.add(Attribute.string('url.scheme', req.scheme()));
-      if (route.isNotEmpty) a.add(Attribute.string('http.route', route));
+      a.add(_scheme(req) == 'https' ? _https : _http);
+      if (pattern.isNotEmpty) a.add(Attribute.string('http.route', pattern));
       a.add(Attribute.int('http.response.status_code', status));
-      String ip = req.ip();
-      if (ip != UNKNOWN) a.add(Attribute.string('client.address', ip));
+      if (tracer.config.captureClientAddress) {
+        String ip = req.ip();
+        if (ip != UNKNOWN) a.add(Attribute.string('client.address', ip));
+      }
       String? agent = _one(req, 'user-agent');
       if (agent != null) a.add(Attribute.string('user_agent.original', agent));
-      String name = known ? method : 'HTTP';
-      span.name = route.isEmpty ? name : '$name $route';
+      span.name = _nameOf(route, method, methodAttribute != null);
       if (status >= 500) {
         span.status = SpanStatus.error;
         if (!OtelTracer.hasAttribute(span, 'error.type')) {
@@ -133,6 +156,23 @@ class OtelRequestHook {
       // the span still goes, with what it has
     }
     tracer.end(span);
+  }
+
+  /// The scheme with no read of the peer address: the server gives it,
+  /// unless trusted proxies may change it (`X-Forwarded-Proto`).
+  static String _scheme(DoxRequest req) {
+    if (Dox().config.trustedProxies.isNotEmpty) return req.scheme();
+    return DoxServer.adapter.scheme(req.httpRequest) ?? req.scheme();
+  }
+
+  /// `{method} {route}`, made once per route and method
+  static String _nameOf(RouteData route, String method, bool known) {
+    (String, String)? kept = _names[route];
+    if (kept != null && kept.$1 == method) return kept.$2;
+    String head = known ? method : 'HTTP';
+    String name = route.path.isEmpty ? head : '$head ${route.path}';
+    if (known) _names[route] = (method, name);
+    return name;
   }
 
   static void _removeErrorType(List<Attribute> attributes) {

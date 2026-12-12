@@ -5,7 +5,7 @@ First version.
 - New: `OtelProvider` and `OtelConfig`. `dox_otel` changes the events of a Dox app into OpenTelemetry traces. It sends them with OTLP over HTTP, as JSON. It sends traces only: no logs and no metrics.
 - New: `dox_otel` is off by default. When it is off, it adds no middleware, no listener, no zone and no timer.
 - New: `OtelConfig.fromEnv()` reads `OTEL_ENABLED`, `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`, `OTEL_EXPORTER_OTLP_HEADERS`, `OTEL_EXPORTER_OTLP_TRACES_HEADERS`, `OTEL_SERVICE_NAME` and `OTEL_SAMPLE_RATIO`. It has a parameter for each other field.
-- New: a SERVER span for each request, with the HTTP server attributes.
+- New: a SERVER span for each request, with the HTTP server attributes. `client.address` is sent only when `captureClientAddress` is true.
 - New: a CLIENT span for each SQL query of `dox_orm`, each Redis command of `ioredis` and each request of `dox_http_client`.
 - New: an INTERNAL span for each call of `dox_cache`, each render of `dox_view` and `dox_inertia`, and each email and notification of `dox_mailer`.
 - New: a CONSUMER span for each job run of `dox_queue`, and an INTERNAL span for each task run of `dox_scheduler`. Each run starts a new trace.

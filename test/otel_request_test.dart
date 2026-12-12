@@ -112,7 +112,6 @@ void main() {
       'url.scheme': 'http',
       'http.route': '/users/{id}',
       'http.response.status_code': '200',
-      'client.address': '127.0.0.1',
       'user_agent.original': 'otel-test-agent',
     });
   });

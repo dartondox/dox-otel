@@ -85,6 +85,7 @@ When `dox_otel` is off, it adds nothing to the app: no middleware, no listener, 
 | `hiddenQueryKeys` | `List<String>` | `UrlMask.defaultHiddenKeys` | The query fields of a URL whose values are sent as `REDACTED`. The case of the letters is ignored. |
 | `hiddenKeyPrefixes` | `List<String>` | `session:`, `rate_limit:`, `auth:throttle:` | A cache key with one of these parts is sent up to the end of the part, then `REDACTED`. |
 | `captureExceptionMessage` | `bool` | `false` | Sends the text of an error as `exception.message`. |
+| `captureClientAddress` | `bool` | `false` | Sends the IP address of the client as `client.address`. It is off because the address costs some microseconds for each request, and an IP address is personal data. |
 | `maxExceptionMessageLength` | `int` | `4096` | The maximum number of characters of `exception.message`. The remaining text is cut. |
 | `maxStackTraceLength` | `int` | `16384` | The maximum number of characters of `exception.stacktrace`. |
 | `maxQueryTextLength` | `int` | `8192` | The maximum number of characters of `db.query.text`. |
@@ -129,7 +130,7 @@ A request, a job run and a task run each start a trace. The other sources make c
 
 | Source | Span kind | Span name | Attributes |
 | --- | --- | --- | --- |
-| Request | SERVER | `{method} {route}`, for example `GET /users/{id}` | `http.request.method`, `url.path`, `url.query`, `url.scheme`, `http.route`, `http.response.status_code`, `client.address`, `user_agent.original` |
+| Request | SERVER | `{method} {route}`, for example `GET /users/{id}` | `http.request.method`, `url.path`, `url.query`, `url.scheme`, `http.route`, `http.response.status_code`, `user_agent.original`, and `client.address` when `captureClientAddress` is true |
 | SQL query (`dox_orm`) | CLIENT | `{operation} {table}`, for example `SELECT users` | `db.system.name`, `db.namespace`, `db.operation.name`, `db.collection.name`, `db.query.text` |
 | Cache call (`dox_cache`) | INTERNAL | `cache hit`, `cache missed`, `cache set`, `cache forget`, `cache flush` | `dox.cache.key` |
 | Redis command (`ioredis`) | CLIENT | The command name, for example `GET` | `db.system.name` (`redis`), `db.operation.name` |

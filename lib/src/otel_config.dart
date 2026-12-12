@@ -70,6 +70,7 @@ class OtelConfig {
     this.hiddenQueryKeys = UrlMask.defaultHiddenKeys,
     this.hiddenKeyPrefixes = KeyMask.defaultPrefixes,
     this.captureExceptionMessage = false,
+    this.captureClientAddress = false,
     this.maxExceptionMessageLength = 4096,
     this.maxStackTraceLength = 16 * 1024,
     this.maxQueryTextLength = 8 * 1024,
@@ -134,6 +135,7 @@ class OtelConfig {
     List<String> hiddenQueryKeys = UrlMask.defaultHiddenKeys,
     List<String> hiddenKeyPrefixes = KeyMask.defaultPrefixes,
     bool captureExceptionMessage = false,
+    bool captureClientAddress = false,
     int maxExceptionMessageLength = 4096,
     int maxStackTraceLength = 16 * 1024,
     int maxQueryTextLength = 8 * 1024,
@@ -163,6 +165,7 @@ class OtelConfig {
       hiddenQueryKeys: hiddenQueryKeys,
       hiddenKeyPrefixes: hiddenKeyPrefixes,
       captureExceptionMessage: captureExceptionMessage,
+      captureClientAddress: captureClientAddress,
       maxExceptionMessageLength: maxExceptionMessageLength,
       maxStackTraceLength: maxStackTraceLength,
       maxQueryTextLength: maxQueryTextLength,
@@ -219,6 +222,12 @@ class OtelConfig {
   /// the text of a database error can hold the values of a row. The
   /// type of the error is always sent.
   final bool captureExceptionMessage;
+
+  /// Send the IP address of the client as `client.address`. Off by
+  /// default: the server must build the address of the socket for it,
+  /// which costs a few microseconds per request, and an IP address is
+  /// personal data.
+  final bool captureClientAddress;
 
   /// the most characters of `exception.message`; the rest is cut
   final int maxExceptionMessageLength;
