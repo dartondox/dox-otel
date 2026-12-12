@@ -25,3 +25,4 @@
 - Change: headers are a list of `OtelHeader`, not a map.
 - Fix: `rejectedSpans` larger than the batch is clamped. A `Retry-After` is the shortest wait. A span that the buffer drops for its size sets no timer. The shutdown line about spans that were not sent is always written. A second `setup()` in one isolate keeps one middleware and stops the old exporter.
 - New: a call with dox_http_client sends the `traceparent` header of the current trace (flag `01` for a sampled trace, with the ID of its CLIENT span; flag `00` for a trace that is not sampled) and the `tracestate` of the caller. A `traceparent` that the app set is kept. Needs dox_http_client 0.0.8.
+- New: a CONSUMER span `process {queue}` for each run of a job of dox_queue, and an INTERNAL span for each run of a task of dox_scheduler. Each starts a new trace with its own sample decision, so the queries of the job or the task are below it. An error sets the status to ERROR with an `exception` event.

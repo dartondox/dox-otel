@@ -64,6 +64,11 @@ class OtelTracer {
   void recordException(Object error, StackTrace stackTrace) {
     Span? span = TraceScope.current?.span;
     if (span == null || span.endMicros != 0) return;
+    addException(span, error, stackTrace);
+  }
+
+  /// [recordException] on [span]. It never throws.
+  void addException(Span span, Object error, StackTrace stackTrace) {
     try {
       String type = error.runtimeType.toString();
       List<Attribute> a = <Attribute>[Attribute.string('exception.type', type)];
@@ -89,6 +94,19 @@ class OtelTracer {
     } catch (_) {
       // a toString() that throws: no event
     }
+  }
+
+  /// A new root span (a new trace) for a job or a task, or null when the
+  /// sampler says no. It starts now.
+  Span? startRoot(String name, SpanKind kind) {
+    if (!sampler.sample(null)) return null;
+    return Span(
+      traceId: ids.traceId(),
+      spanId: ids.spanId(),
+      name: name,
+      kind: kind,
+      startMicros: now(),
+    );
   }
 
   /// A finished child span of [parent] that ended now and took

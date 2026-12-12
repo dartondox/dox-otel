@@ -7,9 +7,11 @@ import 'id_generator.dart';
 import 'instruments/cache_instrument.dart';
 import 'instruments/http_client_instrument.dart';
 import 'instruments/instrument.dart';
+import 'instruments/job_instrument.dart';
 import 'instruments/mail_instrument.dart';
 import 'instruments/query_instrument.dart';
 import 'instruments/redis_instrument.dart';
+import 'instruments/schedule_instrument.dart';
 import 'instruments/view_instrument.dart';
 import 'otel_config.dart';
 import 'otel_middleware.dart';
@@ -100,6 +102,8 @@ class OtelProvider extends DoxProvider implements TracerSource {
       if (on.httpClient) HttpClientInstrument(tracer),
       if (on.views) ViewInstrument(tracer),
       if (on.mail) MailInstrument(tracer),
+      if (on.jobs) JobInstrument(tracer),
+      if (on.schedule) ScheduleInstrument(tracer),
     ];
   }
 
