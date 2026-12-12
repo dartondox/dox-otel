@@ -37,6 +37,9 @@ class OtelTracer {
   /// now, in microseconds since the Unix epoch
   int now() => DateTime.now().microsecondsSinceEpoch;
 
+  /// true when there are ignored paths: else the path is not read
+  bool get hasIgnoredPaths => _ignored.isNotEmpty;
+
   /// true when [path] is an ignored path or under one
   bool ignores(String path) {
     if (_ignored.isEmpty) return false;
