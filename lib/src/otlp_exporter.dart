@@ -1,0 +1,303 @@
+import 'dart:async';
+import 'dart:io';
+import 'dart:math';
+import 'dart:typed_data';
+
+import 'package:dox_core/dox_core.dart' show JSON;
+import 'package:dox_http_client/dox_http_client.dart';
+
+import 'otlp_encoder.dart';
+import 'span.dart';
+import 'span_buffer.dart';
+
+/// Sends the finished spans of one isolate to an OTLP/HTTP receiver, in
+/// batches: a POST of JSON to [url] (`<endpoint>/v1/traces`).
+///
+/// [add] only puts the span in the buffer: the request never waits for
+/// an export. A timer sends the buffer [interval] after the first span
+/// came into an empty buffer, and a full batch ([batchSize] spans) is
+/// sent at once. With no spans there is no timer, so an idle app gets
+/// no wakeups.
+///
+/// Every export runs in the root zone, never in the zone of a request:
+/// it sees no trace, so the HTTP request of the export makes no span.
+///
+/// The answers, after the OTLP rules:
+/// - 2xx: sent. Spans that the receiver rejected (`partialSuccess`) are
+///   counted as dropped and are not sent again.
+/// - 408, 429, 502, 503, 504 and no answer: the batch goes back to the
+///   buffer (within its limits) and is sent again after a wait. The wait
+///   doubles after each failure, from [interval] to [maxBackoff], with
+///   random jitter. A `Retry-After` in seconds is a longer wait, up to 5
+///   minutes; a `Retry-After` date is not read.
+/// - any other status: the batch is dropped and counted.
+///
+/// A failed export never throws into the app. It writes at most one line
+/// per minute to [errors] (stderr by default).
+class OtlpExporter {
+  OtlpExporter({
+    required this.url,
+    Map<String, String> headers = const <String, String>{},
+    required this.client,
+    required this.encoder,
+    required this.buffer,
+    this.interval = const Duration(seconds: 5),
+    this.batchSize = 512,
+    this.timeout = const Duration(seconds: 10),
+    this.maxBackoff = const Duration(seconds: 60),
+    StringSink? errors,
+    Random? random,
+  }) : _headers = <String, String>{
+         ...headers,
+         'content-type': 'application/json',
+       },
+       _errors = errors ?? stderr,
+       _random = random ?? Random();
+
+  /// `<endpoint>/v1/traces`
+  final Uri url;
+
+  final Duration interval;
+
+  /// the most spans in one request
+  final int batchSize;
+
+  /// the time limit of one request
+  final Duration timeout;
+
+  /// the longest wait after failures
+  final Duration maxBackoff;
+
+  /// The client of the exports. Close it after [shutdown]: that ends a
+  /// request that still runs.
+  final DoxHttpClient client;
+
+  final OtlpEncoder encoder;
+
+  final SpanBuffer buffer;
+
+  final Map<String, String> _headers;
+  final StringSink _errors;
+  final Random _random;
+
+  static const Duration _maxRetryAfter = Duration(minutes: 5);
+  static const Duration _reportEvery = Duration(minutes: 1);
+  static const Set<int> _retryable = <int>{408, 429, 502, 503, 504};
+
+  Timer? _timer;
+
+  /// true while [_timer] is a send with no wait
+  bool _soon = false;
+
+  /// the send that runs now, or null
+  Future<void>? _sending;
+
+  /// 0 after a success, else the wait before the next try
+  Duration _backoff = Duration.zero;
+
+  bool _closed = false;
+
+  final Stopwatch _clock = Stopwatch()..start();
+  Duration? _lastReport;
+
+  /// spans dropped here: after a not retryable answer, rejected by the
+  /// receiver, or added after [shutdown]
+  int _dropped = 0;
+
+  /// the spans the receiver took
+  int exported = 0;
+
+  /// all dropped spans: the full buffer, the answers that drop, and the
+  /// spans added after [shutdown]
+  int get dropped => _dropped + buffer.dropped;
+
+  /// the spans that wait
+  int get pending => buffer.length;
+
+  /// Puts [span] in the buffer. It never waits and never throws.
+  void add(Span span) {
+    if (_closed) {
+      _dropped++;
+      return;
+    }
+    buffer.add(span);
+    if (_sending != null) return;
+    if (buffer.length >= batchSize && _backoff == Duration.zero) {
+      if (!_soon) _schedule(Duration.zero);
+    } else {
+      _timer ??= _newTimer(_nextWait());
+    }
+  }
+
+  /// Sends what is left, then sends no more. It waits at most [limit]:
+  /// a receiver that does not answer must not hold the shutdown. The
+  /// spans that are not sent then are counted as dropped. Close the
+  /// client after it: that ends a request that still runs.
+  Future<void> shutdown({Duration limit = const Duration(seconds: 5)}) async {
+    if (_closed) return;
+    _closed = true;
+    _timer?.cancel();
+    _timer = null;
+    try {
+      await Zone.root.run(_drain).timeout(limit);
+    } on TimeoutException {
+      // reported below
+    }
+    int left = buffer.length;
+    if (left > 0) {
+      _dropped += left;
+      buffer.take(left);
+      _write('$left spans were not sent at shutdown');
+    }
+  }
+
+  Future<void> _drain() async {
+    Future<void>? running = _sending;
+    if (running != null) await running;
+    while (!buffer.isEmpty) {
+      if (!await _sendBatch()) return;
+    }
+  }
+
+  void _schedule(Duration wait) {
+    _timer?.cancel();
+    _timer = _newTimer(wait);
+  }
+
+  Timer _newTimer(Duration wait) {
+    _soon = wait == Duration.zero;
+    return Zone.root.createTimer(wait, _onTimer);
+  }
+
+  void _onTimer() {
+    _timer = null;
+    _soon = false;
+    // with spans, the loop waits before it ends, so [_sending] is set
+    // before its `finally` clears it
+    if (_closed || _sending != null || buffer.isEmpty) return;
+    _sending = _sendLoop();
+  }
+
+  /// Sends full batches while there are some, then one more batch with
+  /// what is left. Stops at a failure that may be tried again.
+  Future<void> _sendLoop() async {
+    try {
+      while (!buffer.isEmpty) {
+        if (!await _sendBatch()) break;
+        if (buffer.length < batchSize) break;
+      }
+    } finally {
+      _sending = null;
+      if (!_closed && !buffer.isEmpty) _schedule(_nextWait());
+    }
+  }
+
+  Duration _nextWait() {
+    if (_backoff == Duration.zero) {
+      return buffer.length >= batchSize ? Duration.zero : interval;
+    }
+    // jitter: half to all of the wait
+    return _backoff * (0.5 + _random.nextDouble() / 2);
+  }
+
+  /// Sends one batch. False when it went back to the buffer for a new
+  /// try. Never throws.
+  Future<bool> _sendBatch() async {
+    List<Span> batch = buffer.take(batchSize);
+    if (batch.isEmpty) return true;
+    Uint8List body;
+    try {
+      body = encoder.encode(batch);
+    } catch (error) {
+      _drop(batch.length, 'a batch could not be encoded: $error');
+      return true;
+    }
+    DoxHttpClientResponse res;
+    try {
+      res = await client.post(
+        url,
+        headers: _headers,
+        bodyBytes: body,
+        timeout: timeout,
+      );
+    } catch (error) {
+      _retry(batch, null, 'export to $url failed: $error');
+      return false;
+    }
+    int status = res.statusCode;
+    if (status >= 200 && status < 300) {
+      _backoff = Duration.zero;
+      int rejected = _rejected(res);
+      exported += batch.length - rejected;
+      if (rejected > 0) {
+        _drop(rejected, 'the receiver rejected $rejected spans');
+      }
+      return true;
+    }
+    if (_retryable.contains(status)) {
+      _retry(batch, res.header('retry-after'), 'export to $url got $status');
+      return false;
+    }
+    _drop(batch.length, 'export to $url got $status; the batch is dropped');
+    return true;
+  }
+
+  void _drop(int count, String why) {
+    _dropped += count;
+    _write(why);
+  }
+
+  /// [batch] goes back for a new try; after [shutdown] there is none
+  void _retry(List<Span> batch, String? retryAfter, String why) {
+    if (_closed) {
+      _drop(batch.length, '$why; shutdown, the batch is dropped');
+      return;
+    }
+    buffer.putBack(batch);
+    _failed(retryAfter);
+    _write('$why; it is tried again');
+  }
+
+  /// the next wait after a failure
+  void _failed(String? retryAfter) {
+    Duration next = _backoff == Duration.zero ? interval : _backoff * 2;
+    if (next > maxBackoff) next = maxBackoff;
+    int? seconds = retryAfter == null ? null : int.tryParse(retryAfter.trim());
+    if (seconds != null && seconds > 0) {
+      Duration asked = Duration(seconds: seconds);
+      if (asked > _maxRetryAfter) asked = _maxRetryAfter;
+      if (asked > next) next = asked;
+    }
+    _backoff = next;
+  }
+
+  /// `partialSuccess.rejectedSpans` of a 2xx answer, or 0
+  static int _rejected(DoxHttpClientResponse res) {
+    if (res.bodyBytes.isEmpty) return 0;
+    try {
+      Object? body = JSON.parse(res.bodyBytes);
+      if (body is! Map) return 0;
+      Object? partial = body['partialSuccess'];
+      if (partial is! Map) return 0;
+      Object? rejected = partial['rejectedSpans'];
+      if (rejected is int) return rejected;
+      if (rejected is String) return int.tryParse(rejected) ?? 0;
+    } catch (_) {
+      // a body that is not JSON: the spans were taken
+    }
+    return 0;
+  }
+
+  /// one line to [_errors], at most once per minute
+  void _write(String line) {
+    Duration now = _clock.elapsed;
+    Duration? last = _lastReport;
+    if (last != null && now - last < _reportEvery) return;
+    _lastReport = now;
+    try {
+      _errors.writeln('[dox_otel] $line (dropped so far: $dropped)');
+    } catch (_) {
+      // stderr closed
+    }
+  }
+}
