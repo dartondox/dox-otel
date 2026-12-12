@@ -11,7 +11,6 @@ import 'otlp_encoder.dart';
 import 'otlp_exporter.dart';
 import 'sampler.dart';
 import 'span_buffer.dart';
-import 'url_mask.dart';
 
 /// Turns on dox_otel in every isolate. Extend it in `lib/` so the
 /// generated container finds it:
@@ -40,6 +39,7 @@ class OtelProvider extends DoxProvider {
     _stopListening();
     IdGenerator ids = IdGenerator();
     OtelTracer tracer = OtelTracer(
+      config: config,
       ids: ids,
       sampler: Sampler(config.sampleRatio, ids),
       exporter: OtlpExporter(
@@ -55,8 +55,6 @@ class OtelProvider extends DoxProvider {
         batchSize: config.maxBatchSpans,
         timeout: config.exportTimeout,
       ),
-      urlMask: UrlMask(config.hiddenQueryKeys),
-      ignorePaths: config.ignorePaths,
     );
     _tracer = tracer;
     if (config.instruments.requests) {

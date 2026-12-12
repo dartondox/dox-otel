@@ -1,4 +1,6 @@
 import 'id_generator.dart';
+import 'key_mask.dart';
+import 'otel_config.dart';
 import 'otlp_exporter.dart';
 import 'sampler.dart';
 import 'span.dart';
@@ -10,17 +12,20 @@ import 'url_mask.dart';
 /// gives it to the middleware and the listeners.
 class OtelTracer {
   OtelTracer({
+    required this.config,
     required this.ids,
     required this.sampler,
     required this.exporter,
-    required this.urlMask,
-    List<String> ignorePaths = const <String>[],
-  }) : _ignored = <String>[for (String p in ignorePaths) _prefix(p)];
+  }) : urlMask = UrlMask(config.hiddenQueryKeys),
+       keyMask = KeyMask(config.hiddenKeyPrefixes),
+       _ignored = <String>[for (String p in config.ignorePaths) _prefix(p)];
 
+  final OtelConfig config;
   final IdGenerator ids;
   final Sampler sampler;
   final OtlpExporter exporter;
   final UrlMask urlMask;
+  final KeyMask keyMask;
 
   /// the ignored paths: a leading `/`, no trailing `/`, no `//`
   final List<String> _ignored;
@@ -58,12 +63,13 @@ class OtelTracer {
     if (span == null || span.endMicros != 0) return;
     try {
       String type = error.runtimeType.toString();
-      String message = error.toString();
+      String message = cut(error.toString(), config.maxExceptionMessageLength);
+      String stack = cut(stackTrace.toString(), config.maxStackTraceLength);
       span.addEvent(
         SpanEvent('exception', now(), <Attribute>[
           Attribute.string('exception.type', type),
           Attribute.string('exception.message', message),
-          Attribute.string('exception.stacktrace', stackTrace.toString()),
+          Attribute.string('exception.stacktrace', stack),
         ]),
       );
       span.status = SpanStatus.error;
@@ -74,6 +80,43 @@ class OtelTracer {
     } catch (_) {
       // a toString() that throws: no event
     }
+  }
+
+  /// A finished child span of [parent] that ended now and took
+  /// [elapsed]: the hooks tell after the work. Give it to [send].
+  Span child(
+    Span parent,
+    String name,
+    SpanKind kind,
+    Duration elapsed,
+    List<Attribute> attributes,
+  ) {
+    int end = now();
+    return Span(
+      traceId: parent.traceId,
+      spanId: ids.spanId(),
+      parentSpanId: parent.spanId,
+      name: name,
+      kind: kind,
+      startMicros: end - elapsed.inMicroseconds,
+      endMicros: end,
+      attributes: attributes,
+    );
+  }
+
+  /// puts the finished [span] in the buffer of the export
+  void send(Span span) => exporter.add(span);
+
+  /// [text] cut to at most [max] UTF-16 units, not inside a surrogate
+  /// pair
+  static String cut(String text, int max) {
+    if (text.length <= max) return text;
+    int end = max;
+    if (end > 0) {
+      int last = text.codeUnitAt(end - 1);
+      if (last >= 0xD800 && last <= 0xDBFF) end--;
+    }
+    return text.substring(0, end);
   }
 
   /// Ends [span] now and puts it in the buffer of the export.

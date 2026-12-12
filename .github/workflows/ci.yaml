@@ -27,10 +27,16 @@ jobs:
             ../dox-http-native/native -> target
             ../dox-http-native/packages/dox-http-native/native -> target
             ../dox-http-native/packages/dox-http-client/native -> target
+            ../dox-postgres-native/native -> target
+            ../dox-mysql-native/native -> target
       # Builds the native libraries of the clones, for this machine only.
       - run: ci/use-siblings.sh build
+      # CI only: the sqlite3 hook uses the runner's SQLite, no download.
+      - run: ci/system-sqlite.sh pubspec.yaml
       - run: dart pub get
       - run: dart format --output=none --set-exit-if-changed .
       - run: dart analyze --fatal-infos
       - run: dart test
+      # Takes the CI-only hooks block out again. It must not be published.
+      - run: git checkout pubspec.yaml
       - run: dart pub publish --dry-run

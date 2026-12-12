@@ -13,3 +13,4 @@
 - New: a global middleware makes a SERVER span for each sampled request, with the HTTP server attributes. It continues a valid `traceparent` header. It runs the request in a zone with a `TraceScope`. A request that is not sampled keeps only the trace context. A request to an ignored path gets no zone.
 - New: an error that Dox reports adds an `exception` event to the span of the request and sets the status to ERROR.
 - New: `UrlMask` sends the values of secret query fields as `REDACTED`.
+- New: `maxExceptionMessageLength` and `maxStackTraceLength` cut the text of an `exception` event. `KeyMask` hides the secret part of cache and Redis keys (`hiddenKeyPrefixes`).

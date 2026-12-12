@@ -1,5 +1,6 @@
 import 'package:dox_core/dox_core.dart';
 
+import 'key_mask.dart';
 import 'url_mask.dart';
 
 /// Which sources make spans. All are on by default.
@@ -66,6 +67,10 @@ class OtelConfig {
     this.instruments = const OtelInstruments(),
     this.captureQueryText = true,
     this.hiddenQueryKeys = UrlMask.defaultHiddenKeys,
+    this.hiddenKeyPrefixes = KeyMask.defaultPrefixes,
+    this.maxExceptionMessageLength = 4096,
+    this.maxStackTraceLength = 32 * 1024,
+    this.maxQueryTextLength = 8 * 1024,
     this.exportInterval = const Duration(seconds: 5),
     this.exportTimeout = const Duration(seconds: 10),
     this.maxBatchSpans = 512,
@@ -147,6 +152,20 @@ class OtelConfig {
 
   /// query fields whose values are sent as `REDACTED`, any case
   final List<String> hiddenQueryKeys;
+
+  /// Cache and Redis keys with one of these parts (the sessions of the
+  /// `cache` session driver, the `RateLimit` counters, the login
+  /// throttle of dox_auth) are sent as the part and `REDACTED`.
+  final List<String> hiddenKeyPrefixes;
+
+  /// the most characters of `exception.message`; the rest is cut
+  final int maxExceptionMessageLength;
+
+  /// the most characters of `exception.stacktrace`; the rest is cut
+  final int maxStackTraceLength;
+
+  /// the most characters of `db.query.text`; the rest is cut
+  final int maxQueryTextLength;
 
   /// how long finished spans wait before they are sent
   final Duration exportInterval;

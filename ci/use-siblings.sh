@@ -25,11 +25,20 @@ set -euo pipefail
 
 # Each line: the repo, then package:folder for each package in it.
 siblings=(
-  "dox dox_annotation:packages/dox-annotation dox_cache:packages/dox-cache dox_core:packages/dox-core"
+  "dox dox_annotation:packages/dox-annotation dox_builder:packages/dox-builder dox_cache:packages/dox-cache dox_core:packages/dox-core"
   "dox-validation dox_validation:."
   "dox-openapi dox_openapi:."
   "ioredis ioredis:."
   "dox-http-native dox_http_native:. dox_http_client:packages/dox-http-client"
+  "dox-orm dox_orm:packages/dox-orm dox_migration:packages/dox-migration"
+  "dox-postgres-native dox_postgres_native:."
+  "dox-mysql-native dox_mysql_native:."
+  "dox-auth dox_auth:packages/dox-auth"
+  "dox-queue dox_queue:packages/dox-queue"
+  "dox-scheduler dox_scheduler:."
+  "dox-mailer dox_mailer:."
+  "dox-view dox_view:."
+  "dox-inertia dox_inertia:."
 )
 
 if [ "${GITHUB_REF_TYPE:-}" = tag ]; then
