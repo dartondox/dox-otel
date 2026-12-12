@@ -121,12 +121,23 @@ class OtelConfig {
   /// - `OTEL_SERVICE_NAME`: the `service.name`. Default: `APP_NAME`.
   /// - `OTEL_SAMPLE_RATIO`: from 0 to 1.
   ///
-  /// The other settings come from the arguments.
+  /// Every other setting comes from the arguments, with the defaults of
+  /// the constructor.
   factory OtelConfig.fromEnv({
     List<String> ignorePaths = const <String>[],
     OtelInstruments instruments = const OtelInstruments(),
     bool captureQueryText = true,
     List<String> hiddenQueryKeys = UrlMask.defaultHiddenKeys,
+    List<String> hiddenKeyPrefixes = KeyMask.defaultPrefixes,
+    bool captureExceptionMessage = false,
+    int maxExceptionMessageLength = 4096,
+    int maxStackTraceLength = 16 * 1024,
+    int maxQueryTextLength = 8 * 1024,
+    Duration exportInterval = const Duration(seconds: 5),
+    Duration exportTimeout = const Duration(seconds: 10),
+    int maxBatchSpans = 512,
+    int maxQueueSpans = 2048,
+    int maxQueueBytes = 4 * 1024 * 1024,
   }) {
     return OtelConfig(
       enabled: Env.get<bool>('OTEL_ENABLED', false),
@@ -145,6 +156,16 @@ class OtelConfig {
       instruments: instruments,
       captureQueryText: captureQueryText,
       hiddenQueryKeys: hiddenQueryKeys,
+      hiddenKeyPrefixes: hiddenKeyPrefixes,
+      captureExceptionMessage: captureExceptionMessage,
+      maxExceptionMessageLength: maxExceptionMessageLength,
+      maxStackTraceLength: maxStackTraceLength,
+      maxQueryTextLength: maxQueryTextLength,
+      exportInterval: exportInterval,
+      exportTimeout: exportTimeout,
+      maxBatchSpans: maxBatchSpans,
+      maxQueueSpans: maxQueueSpans,
+      maxQueueBytes: maxQueueBytes,
     );
   }
 
@@ -182,9 +203,10 @@ class OtelConfig {
   /// query fields whose values are sent as `REDACTED`, any case
   final List<String> hiddenQueryKeys;
 
-  /// Cache and Redis keys with one of these parts (the sessions of the
-  /// `cache` session driver, the `RateLimit` counters, the login
-  /// throttle of dox_auth) are sent as the part and `REDACTED`.
+  /// Cache keys with one of these parts (the sessions of the `cache`
+  /// session driver, the `RateLimit` counters, the login throttle of
+  /// dox_auth) are sent as the part and `REDACTED`. Redis spans send no
+  /// key at all.
   final List<String> hiddenKeyPrefixes;
 
   /// Send the text of an error as `exception.message`. Off by default:

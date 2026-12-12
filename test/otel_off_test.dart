@@ -56,4 +56,41 @@ void main() {
     expect(OtelConfig().enabled, isFalse);
     expect(OtelConfig(serviceName: 'svc').serviceName, 'svc');
   });
+
+  test('fromEnv takes every field that has no env key', () {
+    OtelConfig c = OtelConfig.fromEnv(
+      hiddenKeyPrefixes: const <String>['k:'],
+      captureExceptionMessage: true,
+      maxExceptionMessageLength: 10,
+      maxStackTraceLength: 20,
+      maxQueryTextLength: 30,
+      exportInterval: const Duration(seconds: 2),
+      exportTimeout: const Duration(seconds: 3),
+      maxBatchSpans: 4,
+      maxQueueSpans: 5,
+      maxQueueBytes: 6,
+    );
+    expect(c.hiddenKeyPrefixes, <String>['k:']);
+    expect(c.captureExceptionMessage, isTrue);
+    expect(
+      <int>[
+        c.maxExceptionMessageLength,
+        c.maxStackTraceLength,
+        c.maxQueryTextLength,
+        c.maxBatchSpans,
+        c.maxQueueSpans,
+        c.maxQueueBytes,
+      ],
+      <int>[10, 20, 30, 4, 5, 6],
+    );
+    expect(c.exportInterval, const Duration(seconds: 2));
+    expect(c.exportTimeout, const Duration(seconds: 3));
+    // the defaults are the ones of the constructor
+    OtelConfig d = OtelConfig.fromEnv();
+    OtelConfig e = OtelConfig();
+    expect(d.maxStackTraceLength, e.maxStackTraceLength);
+    expect(d.exportInterval, e.exportInterval);
+    expect(d.maxQueueBytes, e.maxQueueBytes);
+    expect(d.hiddenKeyPrefixes, e.hiddenKeyPrefixes);
+  });
 }

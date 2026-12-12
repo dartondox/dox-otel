@@ -1,4 +1,4 @@
-/// Hides the secret part of cache and Redis keys: a key with one of the
+/// Hides the secret part of cache keys: a key with one of the
 /// [prefixes] is sent as the text up to the end of that part, then
 /// `REDACTED`.
 class KeyMask {
