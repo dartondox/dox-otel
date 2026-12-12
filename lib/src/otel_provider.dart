@@ -4,6 +4,8 @@ import 'package:dox_core/dox_core.dart';
 import 'package:dox_http_client/dox_http_client.dart';
 
 import 'id_generator.dart';
+import 'instruments/instrument.dart';
+import 'instruments/query_instrument.dart';
 import 'otel_config.dart';
 import 'otel_middleware.dart';
 import 'otel_tracer.dart';
@@ -28,6 +30,9 @@ class OtelProvider extends DoxProvider {
   final OtelConfig config;
 
   OtelTracer? _tracer;
+
+  /// the started instruments of this isolate
+  List<Instrument> _instruments = const <Instrument>[];
 
   /// the tracer of this isolate; null when dox_otel is off
   OtelTracer? get tracer => _tracer;
@@ -61,6 +66,22 @@ class OtelProvider extends DoxProvider {
       Dox().addGlobalMiddleware(OtelMiddleware(tracer));
     }
     ExceptionHandler.listen(tracer.recordException);
+    _instruments = instrumentsOf(config.instruments, tracer);
+    for (Instrument instrument in _instruments) {
+      instrument.start();
+    }
+  }
+
+  @override
+  void boot() {
+    for (Instrument instrument in _instruments) {
+      instrument.boot();
+    }
+  }
+
+  /// the instruments that are on in [on], for [tracer]
+  static List<Instrument> instrumentsOf(OtelInstruments on, OtelTracer tracer) {
+    return <Instrument>[if (on.queries) QueryInstrument(tracer)];
   }
 
   /// Sends the spans that wait, at most 5 seconds. Dox runs it after the
@@ -82,6 +103,10 @@ class OtelProvider extends DoxProvider {
     OtelTracer? tracer = _tracer;
     if (tracer == null) return;
     ExceptionHandler.removeListener(tracer.recordException);
+    for (Instrument instrument in _instruments) {
+      instrument.stop();
+    }
+    _instruments = const <Instrument>[];
     _tracer = null;
   }
 }

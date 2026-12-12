@@ -1,0 +1,109 @@
+import 'package:dox_orm/dox_orm.dart';
+import 'package:dox_otel/dox_otel.dart';
+import 'package:dox_otel/src/instruments/query_instrument.dart';
+import 'package:dox_otel/src/instruments/sql_text.dart';
+import 'package:test/test.dart';
+
+import 'support/tracing.dart';
+
+void main() {
+  setUpAll(() async {
+    SqlQueryBuilder.initializeWithDatabaseConfig(
+      DatabaseConfig(
+        connection: 'sqlite',
+        connections: <String, ConnectionConfig>{
+          'sqlite': ConnectionConfig(
+            driver: Driver.sqlite,
+            database: ':memory:',
+            debug: false,
+          ),
+        },
+      ),
+    );
+    await SqlQueryBuilder().getDBDriver().execute(
+      'CREATE TABLE items (id INTEGER, name TEXT)',
+    );
+  });
+
+  test('a CLIENT span per query, below the root, with no values', () async {
+    Tracing t = await Tracing.start();
+    QueryInstrument instrument = QueryInstrument(t.tracer)..start();
+    addTearDown(instrument.stop);
+    await t.inTrace(() async {
+      await QueryBuilder.table('items').where('name', 'secret-value').get();
+      await QueryBuilder.table('items')
+          .insert(<String, Object>{'id': 4, 'name': 'other-secret'});
+    });
+    // outside a trace and in an unsampled trace: no span
+    await QueryBuilder.table('items').get();
+    await t.inUnsampled(() => QueryBuilder.table('items').get());
+    List<Map<String, Object?>> spans = await t.spans();
+    expect(spans, hasLength(2));
+    Map<String, Object?> select = spans[0];
+    expect(select['kind'], 3);
+    expect(select['name'], 'SELECT items');
+    expect(select['traceId'], t.root.traceId);
+    expect(select['parentSpanId'], t.root.spanId);
+    Map<String, Object?> a = attributesOf(select);
+    expect(a['db.system.name'], 'sqlite');
+    expect(a['db.operation.name'], 'SELECT');
+    expect(a['db.collection.name'], 'items');
+    expect(a['db.namespace'], ':memory:');
+    expect(a['db.query.text'], contains('items'));
+    expect(spans[1]['name'], 'INSERT items');
+    expect('$spans', isNot(contains('secret-value')));
+    expect('$spans', isNot(contains('other-secret')));
+    int start = int.parse(select['startTimeUnixNano'] as String);
+    int end = int.parse(select['endTimeUnixNano'] as String);
+    expect(end, greaterThanOrEqualTo(start));
+  });
+
+  test('captureQueryText off sends no SQL text', () async {
+    Tracing t = await Tracing.start(
+      (String endpoint) => OtelConfig(
+        enabled: true,
+        endpoint: endpoint,
+        captureQueryText: false,
+      ),
+    );
+    QueryInstrument instrument = QueryInstrument(t.tracer)..start();
+    addTearDown(instrument.stop);
+    await t.inTrace(() => QueryBuilder.table('items').get());
+    Map<String, Object?> span = (await t.spans()).single;
+    expect(attributesOf(span).containsKey('db.query.text'), isFalse);
+    expect(span['name'], 'SELECT items');
+  });
+
+  test('literals of raw SQL become ?', () {
+    expect(
+      SqlText.sanitize(
+        "SELECT * FROM t WHERE a = 'x''y' AND b = 42 AND c = \$1",
+      ),
+      r'SELECT * FROM t WHERE a = ? AND b = ? AND c = $1',
+    );
+    expect(
+      SqlText.sanitize('SELECT col1 FROM t2 WHERE id = @id AND x = 1.5'),
+      'SELECT col1 FROM t2 WHERE id = @id AND x = ?',
+    );
+    expect(SqlText.sanitize("SELECT 'open"), 'SELECT ?');
+    expect(SqlText.sanitize('SELECT 1'), 'SELECT ?');
+  });
+
+  test('operation and table', () {
+    SqlText s = SqlText.parse('select * from "users" where id = ?');
+    expect(s.operation, 'SELECT');
+    expect(s.table, 'users');
+    expect(SqlText.parse('UPDATE `posts` SET a = ?').table, 'posts');
+    expect(SqlText.parse('INSERT INTO items (a) VALUES (?)').table, 'items');
+    expect(
+      SqlText.parse('SELECT * FROM a JOIN b ON a.id = b.id').table,
+      isNull,
+    );
+    expect(
+      SqlText.parse('SELECT * FROM a WHERE id IN (SELECT id FROM b)').table,
+      isNull,
+    );
+    expect(SqlText.parse('BEGIN').operation, 'BEGIN');
+    expect(SqlText.parse('').operation, isNull);
+  });
+}
