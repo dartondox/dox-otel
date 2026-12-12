@@ -152,7 +152,10 @@ class OtlpEncoder {
           w.string(value);
         case IntAttribute(:int value):
           w.key('intValue');
-          w.string('$value');
+          // decimal text with no String made
+          w.run(_quote);
+          w.integer(value);
+          w.run(_quote);
         case BoolAttribute(:bool value):
           w.key('boolValue');
           w.boolean(value);
