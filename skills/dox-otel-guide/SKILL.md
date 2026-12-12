@@ -40,7 +40,7 @@ OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4318
 
 - `enabled` is false by default. When it is off, `dox_otel` adds nothing.
 - `OtelConfig.fromEnv()` reads `OTEL_ENABLED`, `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`, `OTEL_EXPORTER_OTLP_HEADERS`, `OTEL_EXPORTER_OTLP_TRACES_HEADERS`, `OTEL_SERVICE_NAME` and `OTEL_SAMPLE_RATIO`.
-- `fromEnv()` has only the parameters `ignorePaths`, `instruments`, `captureQueryText` and `hiddenQueryKeys`. For the other fields, use the `OtelConfig()` constructor.
+- `fromEnv()` has a parameter for each field that has no `.env` key, with the same default as the `OtelConfig()` constructor.
 - `endpoint` is the base URL: `dox_otel` adds `/v1/traces`. `tracesEndpoint` is the full URL, used as it is.
 - Headers are a list of `OtelHeader(name, value)`, not a map.
 - Do not write your own hooks for the instrumented packages. The provider connects all instruments. Turn one off with `OtelInstruments`, for example `OtelInstruments(redis: false)`.
