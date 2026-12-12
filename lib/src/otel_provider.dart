@@ -7,6 +7,7 @@ import 'id_generator.dart';
 import 'instruments/cache_instrument.dart';
 import 'instruments/http_client_instrument.dart';
 import 'instruments/instrument.dart';
+import 'instruments/mail_instrument.dart';
 import 'instruments/query_instrument.dart';
 import 'instruments/redis_instrument.dart';
 import 'instruments/view_instrument.dart';
@@ -91,6 +92,7 @@ class OtelProvider extends DoxProvider {
       if (on.redis) RedisInstrument(tracer),
       if (on.httpClient) HttpClientInstrument(tracer),
       if (on.views) ViewInstrument(tracer),
+      if (on.mail) MailInstrument(tracer),
     ];
   }
 
