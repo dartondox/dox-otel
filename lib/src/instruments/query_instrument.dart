@@ -39,7 +39,10 @@ class QueryInstrument extends Instrument {
       Driver.sqlite => 'sqlite',
       null => 'other_sql',
     };
-    String sql = SqlText.sanitize(e.sql);
+    String sql = SqlText.sanitize(
+      e.sql,
+      mysql: connection?.driver == Driver.mysql,
+    );
     SqlText parts = SqlText.parse(sql);
     String? operation = parts.operation;
     String? table = parts.table;
