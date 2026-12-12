@@ -1,0 +1,53 @@
+---
+name: dox-otel-guide
+description: Use when you add or set up dox_otel, the OpenTelemetry traces of a Dox (Dart) app, its config, .env keys, instruments, sample ratio, hidden values or the OTLP endpoint of a Collector, Sentry or Datadog.
+---
+
+# Dox otel
+
+`dox_otel` changes the events of a Dox app into OpenTelemetry traces: requests, SQL queries, cache calls, Redis commands, HTTP client requests, jobs, scheduled tasks, view renders, emails and notifications. It sends them with OTLP over HTTP, as JSON. It sends traces only.
+
+## Set up
+
+```bash
+dart pub add dox_otel
+```
+
+Add the config in `lib/config/otel.dart`:
+
+```dart
+OtelConfig otelConfig = OtelConfig.fromEnv(
+  ignorePaths: <String>['/health'],
+);
+```
+
+Add a provider in `lib/`, then run `dart run build_runner build`:
+
+```dart
+class AppOtelProvider extends OtelProvider {
+  AppOtelProvider() : super(otelConfig);
+}
+```
+
+Set the keys in `.env`:
+
+```bash
+OTEL_ENABLED=true
+OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4318
+```
+
+## Rules
+
+- `enabled` is false by default. When it is off, `dox_otel` adds nothing.
+- `OtelConfig.fromEnv()` reads `OTEL_ENABLED`, `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`, `OTEL_EXPORTER_OTLP_HEADERS`, `OTEL_EXPORTER_OTLP_TRACES_HEADERS`, `OTEL_SERVICE_NAME` and `OTEL_SAMPLE_RATIO`.
+- `fromEnv()` has only the parameters `ignorePaths`, `instruments`, `captureQueryText` and `hiddenQueryKeys`. For the other fields, use the `OtelConfig()` constructor.
+- `endpoint` is the base URL: `dox_otel` adds `/v1/traces`. `tracesEndpoint` is the full URL, used as it is.
+- Headers are a list of `OtelHeader(name, value)`, not a map.
+- Do not write your own hooks for the instrumented packages. The provider connects all instruments. Turn one off with `OtelInstruments`, for example `OtelInstruments(redis: false)`.
+- Child spans (queries, cache, Redis, HTTP client, views, mail) are made only in a sampled request, job run or task run.
+- `sampleRatio` is from 0 to 1. A ratio of 0 sends nothing. A request with a valid `traceparent` header uses the sample decision of the caller.
+- Put health check paths in `ignorePaths`.
+- `dox_otel` sends no body, no cookie, no session data and no SQL value. A list that you give to `hiddenQueryKeys` or `hiddenKeyPrefixes` replaces the default list. To add a name, give `<String>[...UrlMask.defaultHiddenKeys, 'my_key']` or `<String>[...KeyMask.defaultPrefixes, 'my_part:']`.
+- The text of an error is sent only when `captureExceptionMessage` is true.
+- Each isolate has its own buffer and exporter. A failed export never stops a request. It writes a maximum of one line each minute to stderr.
+- `dox_otel` needs `dox_http_client` 0.0.8 or later.

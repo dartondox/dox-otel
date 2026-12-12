@@ -1,33 +1,17 @@
 ## Unreleased
 
-- First version, in development.
-- New: `Span`, `SpanKind`, `SpanStatus`, `SpanEvent` and `Attribute` (string, int, bool and double values).
-- New: `IdGenerator` makes trace IDs and span IDs as lower case hex. An ID is never all zeros.
-- New: `TraceContext` reads and writes the W3C `traceparent` header. A header that is not valid gives no parent.
-- New: `Sampler`. A ratio of 0 samples no trace. A trace with a parent keeps the decision of the parent.
-- New: `OtlpEncoder` writes spans as the JSON body of an OTLP/HTTP export request, straight to bytes. The body has `service.name` and the `telemetry.sdk.*` values. A NaN or an infinite double is sent as text, as the protobuf JSON mapping tells.
-- New: `SpanBuffer` keeps the finished spans of one isolate, with a limit for the number of spans and for the bytes. When it is full, the oldest spans go and `dropped` counts them.
-- New: `OtlpExporter` sends the spans in batches with `dox_http_client`, from the root zone. It sends again after 408, 429, 502, 503, 504 and after no answer. It drops the batch after other statuses. It writes a maximum of one error line each minute. `shutdown()` sends what is left and waits a maximum of 5 seconds.
-- New: `OtelConfig` and `OtelInstruments`. `OtelConfig.fromEnv()` reads `OTEL_ENABLED`, `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`, `OTEL_EXPORTER_OTLP_HEADERS`, `OTEL_EXPORTER_OTLP_TRACES_HEADERS`, `OTEL_SERVICE_NAME` and `OTEL_SAMPLE_RATIO`.
-- New: `OtelProvider`. When `enabled` is false, it adds no middleware, no listener, no zone and no timer. On shutdown, it sends the spans that wait.
-- New: a global middleware makes a SERVER span for each sampled request, with the HTTP server attributes. It continues a valid `traceparent` header. It runs the request in a zone with a `TraceScope`. A request that is not sampled keeps only the trace context. A request to an ignored path gets no zone.
-- New: an error that Dox reports adds an `exception` event to the span of the request and sets the status to ERROR.
-- New: `UrlMask` sends the values of secret query fields as `REDACTED`.
-- New: `maxExceptionMessageLength` and `maxStackTraceLength` cut the text of an `exception` event. `KeyMask` hides the secret part of cache and Redis keys (`hiddenKeyPrefixes`).
-- New: a CLIENT span for each SQL query of dox_orm, with `db.system.name`, `db.namespace`, `db.operation.name`, `db.collection.name` and `db.query.text`. The values of a query are never sent. Literals in raw SQL are sent as `?`. `maxQueryTextLength` cuts the SQL text.
-- New: an INTERNAL span for each call of dox_cache (`cache hit`, `cache set`, ...), with the key in `dox.cache.key`. The value is never sent.
-- New: a CLIENT span for each Redis command of ioredis, with the command name only. No key and no value is sent.
-- New: a CLIENT span for each request of dox_http_client, with the URL in `url.full` (no user info, no fragment, secret query values hidden). A 4xx, a 5xx or no answer sets the status to ERROR. The export request makes no span.
-- New: an INTERNAL span for each render of dox_view and dox_inertia, named after the template or the component. The data is never sent.
-- New: an INTERNAL span `mail send` for each email of dox_mailer and `notification send` for each notification. No address, subject or body is sent.
-- Change: an `exception` event always has `exception.type` and the cut stack trace (16 KB). `exception.message` is sent only when `captureExceptionMessage` is on (default off), and the error text is never the status message. The text of a database error can hold the values of a row.
-- Change: `OtelConfig` and `OtlpExporter` refuse numbers out of range (a batch size under 1, a negative time, a sample ratio out of 0 to 1).
-- Change: headers are a list of `OtelHeader`, not a map.
-- Fix: `rejectedSpans` larger than the batch is clamped. A `Retry-After` is the shortest wait. A span that the buffer drops for its size sets no timer. The shutdown line about spans that were not sent is always written. A second `setup()` in one isolate keeps one middleware and stops the old exporter.
-- New: a call with dox_http_client sends the `traceparent` header of the current trace (flag `01` for a sampled trace, with the ID of its CLIENT span; flag `00` for a trace that is not sampled) and the `tracestate` of the caller. A `traceparent` that the app set is kept. Needs dox_http_client 0.0.8.
-- New: a CONSUMER span `process {queue}` for each run of a job of dox_queue, and an INTERNAL span for each run of a task of dox_scheduler. Each starts a new trace with its own sample decision, so the queries of the job or the task are below it. An error sets the status to ERROR with an `exception` event.
-- Fix (security): the SQL text hides more literals: strings with a backslash escape, `E'..'` and other prefixed strings, Postgres dollar quotes, `"..."` on MySQL, hex numbers and numbers with an exponent. Comments are taken out, and a quote inside them is ignored. A string or comment that does not end hides the rest of the text. The span name and `db.collection.name` come from the cleaned text.
-- Fix: the child spans of a scheduled task run wait until the run ends. A run that a filter or a lock skipped sends none of them.
-- Fix: `exportInterval`, `exportTimeout` and the exporter times must be more than 0 (a timeout of 0 is "no timeout" for the HTTP client). The wait after a failure is at least 100 ms, and a `Retry-After` is honored on every path.
-- Fix: when a later `requestHeaders` hook copies the headers, the CLIENT span still gets the span ID of the `traceparent` that was sent.
-- Fix: an error that the app renders as a 4xx does not set ERROR on the SERVER span. Its `exception` event stays.
+First version.
+
+- New: `OtelProvider` and `OtelConfig`. `dox_otel` changes the events of a Dox app into OpenTelemetry traces. It sends them with OTLP over HTTP, as JSON. It sends traces only: no logs and no metrics.
+- New: `dox_otel` is off by default. When it is off, it adds no middleware, no listener, no zone and no timer.
+- New: `OtelConfig.fromEnv()` reads `OTEL_ENABLED`, `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`, `OTEL_EXPORTER_OTLP_HEADERS`, `OTEL_EXPORTER_OTLP_TRACES_HEADERS`, `OTEL_SERVICE_NAME` and `OTEL_SAMPLE_RATIO`.
+- New: a SERVER span for each request, with the HTTP server attributes.
+- New: a CLIENT span for each SQL query of `dox_orm`, each Redis command of `ioredis` and each request of `dox_http_client`.
+- New: an INTERNAL span for each call of `dox_cache`, each render of `dox_view` and `dox_inertia`, and each email and notification of `dox_mailer`.
+- New: a CONSUMER span for each job run of `dox_queue`, and an INTERNAL span for each task run of `dox_scheduler`. Each run starts a new trace.
+- New: an error adds an `exception` event to the span and sets the status to ERROR.
+- New: W3C trace context. A request continues a valid `traceparent` header. A call with `dox_http_client` sends `traceparent` and the `tracestate` of the caller. Needs `dox_http_client` 0.0.8.
+- New: `sampleRatio` and `ignorePaths`. A ratio of 0 sends nothing. A trace with a caller uses the sample decision of the caller.
+- New: secrets stay in the app. `dox_otel` sends no body, no cookie, no session data and no SQL value. Literals in raw SQL become `?`. Secret query values in URLs and the secret part of cache keys become `REDACTED`. `exception.message` is sent only when `captureExceptionMessage` is on.
+- New: the export sends batches from a buffer in each isolate. The buffer has a limit for spans and for bytes. A failed export is sent again after 408, 429, 502, 503, 504 and after no answer. The shutdown sends the spans that remain and waits a maximum of 5 seconds.
+- New: `OtelInstruments` turns each source of spans on or off.
