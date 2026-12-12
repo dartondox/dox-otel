@@ -4,6 +4,7 @@ import 'package:dox_core/dox_core.dart';
 import 'package:dox_http_client/dox_http_client.dart';
 
 import 'id_generator.dart';
+import 'instruments/cache_instrument.dart';
 import 'instruments/instrument.dart';
 import 'instruments/query_instrument.dart';
 import 'otel_config.dart';
@@ -81,7 +82,10 @@ class OtelProvider extends DoxProvider {
 
   /// the instruments that are on in [on], for [tracer]
   static List<Instrument> instrumentsOf(OtelInstruments on, OtelTracer tracer) {
-    return <Instrument>[if (on.queries) QueryInstrument(tracer)];
+    return <Instrument>[
+      if (on.queries) QueryInstrument(tracer),
+      if (on.cache) CacheInstrument(tracer),
+    ];
   }
 
   /// Sends the spans that wait, at most 5 seconds. Dox runs it after the
