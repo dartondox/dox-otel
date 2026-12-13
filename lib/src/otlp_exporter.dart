@@ -3,11 +3,10 @@ import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
 
-import 'package:dox_core/dox_core.dart' show JSON;
 import 'package:dox_http_client/dox_http_client.dart';
 
 import 'otel_header.dart';
-import 'otlp_encoder.dart';
+import 'otlp_body.dart';
 import 'span.dart';
 import 'span_buffer.dart';
 
@@ -52,7 +51,7 @@ class OtlpExporter {
     Random? random,
   }) : _headers = <String, String>{
          for (OtelHeader h in headers) h.name: h.value,
-         'content-type': 'application/json',
+         'content-type': encoder.contentType,
        },
        _errors = errors ?? stderr,
        _random = random ?? Random() {
@@ -102,7 +101,7 @@ class OtlpExporter {
   /// request that still runs.
   final DoxHttpClient client;
 
-  final OtlpEncoder encoder;
+  final OtlpBody encoder;
 
   final SpanBuffer buffer;
 
@@ -288,7 +287,7 @@ class OtlpExporter {
     if (status >= 200 && status < 300) {
       _backoff = Duration.zero;
       _retryAfter = Duration.zero;
-      int rejected = _rejected(res).clamp(0, batch.length);
+      int rejected = _rejected(res, encoder).clamp(0, batch.length);
       exported += batch.length - rejected;
       if (rejected > 0) {
         _drop(rejected, 'the receiver rejected $rejected spans');
@@ -296,10 +295,17 @@ class OtlpExporter {
       return true;
     }
     if (_retryable.contains(status)) {
-      _retry(batch, res.header('retry-after'), 'export to $url got $status');
+      _retry(
+        batch,
+        res.header('retry-after'),
+        'export to $url got $status${_why(res)}',
+      );
       return false;
     }
-    _drop(batch.length, 'export to $url got $status; the batch is dropped');
+    _drop(
+      batch.length,
+      'export to $url got $status${_why(res)}; the batch is dropped',
+    );
     return true;
   }
 
@@ -333,21 +339,28 @@ class OtlpExporter {
     _retryAfter = asked > _maxRetryAfter ? _maxRetryAfter : asked;
   }
 
-  /// `partialSuccess.rejectedSpans` of a 2xx answer, or 0
-  static int _rejected(DoxHttpClientResponse res) {
+  /// `partial_success.rejected_spans` of a 2xx answer, or 0
+  static int _rejected(DoxHttpClientResponse res, OtlpBody encoder) {
     if (res.bodyBytes.isEmpty) return 0;
     try {
-      Object? body = JSON.parse(res.bodyBytes);
-      if (body is! Map) return 0;
-      Object? partial = body['partialSuccess'];
-      if (partial is! Map) return 0;
-      Object? rejected = partial['rejectedSpans'];
-      if (rejected is int) return rejected;
-      if (rejected is String) return int.tryParse(rejected) ?? 0;
+      return encoder.rejectedSpans(res.bodyBytes);
     } catch (_) {
-      // a body that is not JSON: the spans were taken
+      return 0;
     }
-    return 0;
+  }
+
+  /// ` (message)`: the `Status` message of an error answer, cut, or ''
+  String _why(DoxHttpClientResponse res) {
+    if (res.bodyBytes.isEmpty) return '';
+    String? message;
+    try {
+      message = encoder.errorMessage(res.bodyBytes);
+    } catch (_) {
+      message = null;
+    }
+    if (message == null || message.isEmpty) return '';
+    String cut = message.length > 200 ? message.substring(0, 200) : message;
+    return ' ($cut)';
   }
 
   /// one line to [_errors], at most once per minute unless [always]

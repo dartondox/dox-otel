@@ -4,6 +4,7 @@ import 'dart:typed_data';
 import 'package:dox_core/dox_core.dart';
 import 'package:dox_core/utils/json_bytes_encoder.dart';
 
+import 'otlp_body.dart';
 import 'span.dart';
 import 'version.dart';
 
@@ -18,7 +19,7 @@ import 'version.dart';
 /// fields are left out.
 ///
 /// One encoder keeps its buffer between calls: use one per isolate.
-class OtlpEncoder {
+class OtlpEncoder implements OtlpBody {
   /// [resource] goes after `service.name` and the `telemetry.sdk.*`
   /// values.
   OtlpEncoder({
@@ -40,8 +41,40 @@ class OtlpEncoder {
   /// the fixed JSON before the first span, made once
   final JsonRun _head;
 
+  @override
+  String get contentType => 'application/json';
+
   /// [spans] as the JSON body of one export request
+  @override
   Uint8List encode(List<Span> spans) => _bytes.convert(_Body(this, spans));
+
+  /// `partialSuccess.rejectedSpans` of a JSON answer, or 0
+  @override
+  int rejectedSpans(Uint8List body) {
+    Map<Object?, Object?>? map = _map(body);
+    Object? partial = map?['partialSuccess'];
+    if (partial is! Map) return 0;
+    Object? rejected = partial['rejectedSpans'];
+    if (rejected is int) return rejected;
+    if (rejected is String) return int.tryParse(rejected) ?? 0;
+    return 0;
+  }
+
+  /// the `message` of a JSON `Status` answer, or null
+  @override
+  String? errorMessage(Uint8List body) {
+    Object? message = _map(body)?['message'];
+    return message is String ? message : null;
+  }
+
+  static Map<Object?, Object?>? _map(Uint8List body) {
+    try {
+      Object? value = JSON.parse(body);
+      return value is Map ? value : null;
+    } catch (_) {
+      return null;
+    }
+  }
 
   static Object? _notJson(dynamic value) =>
       throw JsonUnsupportedObjectError(value);
