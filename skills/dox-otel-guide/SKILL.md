@@ -51,5 +51,8 @@ OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4318
 - The text of an error is sent only when `captureExceptionMessage` is true.
 - The export is the main cost when `dox_otel` is on. For a busy app, set `sampleRatio` lower.
 - `minExportGap` (default 100 milliseconds) is the minimum time between two export requests of one isolate.
+- The export has a maximum rate. Each isolate sends a maximum of `maxBatchSpans` spans in each `minExportGap`. With the default values, this is approximately 5,000 spans each second for each isolate. On a busy app, set `sampleRatio` low enough to keep the sampled spans below this rate, for example 0.01 to 0.1. Then monitor the number of dropped spans on stderr.
+- When the buffer is full, `dox_otel` drops the new span and counts it. This is the same rule as the OpenTelemetry SDKs.
+- If the buffer is full when a sampled request starts, the request makes no spans. It continues to send `traceparent` with the same trace ID and the sampled flag.
 - Each isolate has its own buffer and exporter. A failed export never stops a request. It writes a maximum of one line each minute to stderr.
 - `dox_otel` needs `dox_http_client` 0.0.8 or later, and the `dox_core` version that has `DoxRequest.around`.
