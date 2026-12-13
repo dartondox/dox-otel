@@ -56,7 +56,8 @@ class ScheduleInstrument extends Instrument {
     if (span == null) return tracer.unsampledScope().run(run);
     HeldTraceScope scope = HeldTraceScope(
       span,
-      maxSpans: tracer.exporter.buffer.maxSpans,
+      // one place is left for the root
+      maxSpans: tracer.exporter.buffer.maxSpans - 1,
       maxBytes: tracer.exporter.buffer.maxBytes,
     );
     TaskOutcome? outcome;
@@ -81,10 +82,12 @@ class ScheduleInstrument extends Instrument {
             span.attributes.add(const Attribute.string('error.type', 'failed'));
           }
         }
+        // the root first: with many children it must not be the span that
+        // a full buffer drops
+        tracer.end(span);
         for (Span child in held) {
           tracer.exporter.add(child);
         }
-        tracer.end(span);
       }
     }
   }
