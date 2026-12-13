@@ -10,9 +10,12 @@ import 'sql_text.dart';
 /// database conventions. Uses `SqlQueryBuilder().listen`, which gives
 /// the time of the query; a failed query is not told, so it has no span.
 ///
-/// The values of a query are never sent. The SQL text
-/// (`db.query.text`) has placeholders; literals in raw SQL become `?`.
-/// With `captureQueryText` off no SQL text is sent.
+/// The values of a query are never sent. The SQL text (`db.query.text`)
+/// and the table are sent only for a text that [SqlText.clean] accepts
+/// (names, placeholders, numbers as `?`, plain punctuation): the SQL of
+/// the query builder. A raw text with a quote, a comment or anything
+/// else sends only its verb and `dox.db.query.text_withheld`. With
+/// `captureQueryText` off no SQL text is sent.
 class QueryInstrument extends Instrument {
   QueryInstrument(this._tracer);
 
@@ -60,7 +63,10 @@ class QueryInstrument extends Instrument {
       a.add(Attribute.string('db.operation.name', operation));
     }
     if (table != null) a.add(Attribute.string('db.collection.name', table));
-    if (tracer.config.captureQueryText && sql != null) {
+    if (sql == null) {
+      // the text had something that is not on the allow-list
+      a.add(_withheld);
+    } else if (tracer.config.captureQueryText) {
       a.add(
         Attribute.string(
           'db.query.text',
@@ -71,9 +77,16 @@ class QueryInstrument extends Instrument {
     tracer.send(tracer.child(parent, shape.name, SpanKind.client, e.time, a));
   }
 
-  /// The shapes of the SQL texts seen last, one map per dialect: the
+  static const Attribute _withheld = Attribute.bool(
+    'dox.db.query.text_withheld',
+    true,
+  );
+
+  /// The shapes of the safe SQL texts seen last, one map per dialect: the
   /// query builder sends the same few texts again and again, and reading
-  /// one costs a scan and three regular expressions.
+  /// one costs a scan and three regular expressions. Only a safe text of
+  /// at most [_maxCachedLength] characters is kept, so a text with values
+  /// is never kept alive as a key.
   final List<Map<String, _QueryShape>> _shapes = <Map<String, _QueryShape>>[
     for (SqlDialect _ in SqlDialect.values) <String, _QueryShape>{},
   ];
@@ -81,13 +94,19 @@ class QueryInstrument extends Instrument {
   /// the most texts kept per dialect
   static const int _maxShapes = 512;
 
+  /// the longest text that is kept (eg. not a huge `whereIn`)
+  static const int _maxCachedLength = 2048;
+
   _QueryShape _shapeOf(String raw, SqlDialect dialect, String system) {
     Map<String, _QueryShape> known = _shapes[dialect.index];
     _QueryShape? shape = known[raw];
     if (shape != null) return shape;
-    // ponytail: cleared when full; raw SQL with literals can fill it
-    if (known.length >= _maxShapes) known.clear();
-    return known[raw] = _QueryShape.read(raw, dialect, system);
+    shape = _QueryShape.read(raw, dialect, system);
+    if (shape.text != null && raw.length <= _maxCachedLength) {
+      if (known.length >= _maxShapes) known.clear();
+      known[raw] = shape;
+    }
+    return shape;
   }
 }
 
@@ -95,10 +114,15 @@ class QueryInstrument extends Instrument {
 class _QueryShape {
   _QueryShape(this.text, this.operation, this.table, this.name);
 
-  /// a sanitizer error must not lose the span: then no text, no table
+  /// An unsafe text gives no text and no table, only a statement verb.
+  /// An error here must not lose the span: then the same.
   factory _QueryShape.read(String raw, SqlDialect dialect, String system) {
     try {
-      String clean = SqlText.sanitize(raw, dialect: dialect);
+      String? clean = SqlText.clean(raw, dialect: dialect);
+      if (clean == null) {
+        String? verb = SqlText.verbOf(raw);
+        return _QueryShape(null, verb, null, verb ?? system);
+      }
       SqlText parts = SqlText.parse(clean);
       String? operation = parts.operation;
       String? table = parts.table;

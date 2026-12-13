@@ -74,19 +74,24 @@ void main() {
     expect(span['name'], 'SELECT items');
   });
 
-  test('literals of raw SQL become ?', () {
-    expect(
-      SqlText.sanitize(
-        "SELECT * FROM t WHERE a = 'x''y' AND b = 42 AND c = \$1",
+  test('raw SQL with a literal sends no text and no table', () async {
+    Tracing t = await Tracing.start();
+    QueryInstrument instrument = QueryInstrument(t.tracer)..start();
+    addTearDown(instrument.stop);
+    await t.inTrace(
+      () => SqlQueryBuilder().queryOn(
+        SqlQueryBuilder().getDBDriver(),
+        "SELECT * FROM items WHERE 'hunter2' = 'hunter2'",
       ),
-      r'SELECT * FROM t WHERE a = ? AND b = ? AND c = $1',
     );
-    expect(
-      SqlText.sanitize('SELECT col1 FROM t2 WHERE id = @id AND x = 1.5'),
-      'SELECT col1 FROM t2 WHERE id = @id AND x = ?',
-    );
-    expect(SqlText.sanitize("SELECT 'open"), 'SELECT ?');
-    expect(SqlText.sanitize('SELECT 1'), 'SELECT ?');
+    Map<String, Object?> span = (await t.spans()).single;
+    Map<String, Object?> a = attributesOf(span);
+    expect(span['name'], 'SELECT');
+    expect(a['db.operation.name'], 'SELECT');
+    expect(a.containsKey('db.query.text'), isFalse);
+    expect(a.containsKey('db.collection.name'), isFalse);
+    expect(a['dox.db.query.text_withheld'], true);
+    expect('$span', isNot(contains('hunter2')));
   });
 
   test('operation and table', () {

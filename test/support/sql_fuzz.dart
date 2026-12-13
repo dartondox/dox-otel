@@ -2,18 +2,46 @@ import 'dart:math';
 
 import 'package:dox_otel/src/instruments/sql_text.dart';
 
-/// A token-grammar fuzz of SQL texts, with a model of what each dialect
-/// really reads as a literal. Each literal and each comment holds the
-/// mark `SECRET` (or the digits `7319` for a number); names and the rest
-/// never do. A sanitizer must leave no mark.
+/// What a query span would send for [sql]: the clean text (or null when
+/// it is withheld), the span name and the table.
+class SqlOut {
+  SqlOut(String sql, SqlDialect dialect) {
+    String? clean = SqlText.clean(sql, dialect: dialect);
+    text = clean;
+    if (clean == null) {
+      name = SqlText.verbOf(sql) ?? 'db';
+      table = null;
+    } else {
+      SqlText parts = SqlText.parse(clean);
+      name = '${parts.operation} ${parts.table}';
+      table = parts.table;
+    }
+  }
+
+  late final String? text;
+  late final String name;
+  late final String? table;
+
+  /// true when [mark] is in anything that would be sent
+  bool shows(String mark) =>
+      (text?.contains(mark) ?? false) ||
+      name.contains(mark) ||
+      (table?.contains(mark) ?? false);
+}
+
+/// A token-grammar fuzz of SQL texts with a model of each dialect: every
+/// literal and every comment holds the mark `SECRET` (a number holds
+/// `7319`). Names and the rest never do. It makes the forms that fooled
+/// the earlier cleaners: `--` with no space, nested comments on every
+/// dialect, `#`, `@` and `:` before a literal, backslashes, every string
+/// prefix and dollar quotes.
 class SqlFuzz {
   SqlFuzz(int seed, this.dialect) : _r = Random(seed);
 
   final Random _r;
   final SqlDialect dialect;
 
-  /// characters that make trouble, with no `SECRET` and no `7319`
-  static const String _nasty = "'\"`\\\$-/*#[]\n\r\té\u{1F600}?:@();,x0 ";
+  static const String _nasty = "'\"`\\\$-/*#[]{}\n\r\té\u{1F600}?:@();,x0 ";
 
   T _pick<T>(List<T> list) => list[_r.nextInt(list.length)];
 
@@ -26,85 +54,56 @@ class SqlFuzz {
     return b.toString();
   }
 
-  bool get _pg => dialect == SqlDialect.postgres;
   bool get _my => dialect == SqlDialect.mysql;
-  bool get _lite => dialect == SqlDialect.sqlite;
 
-  /// a literal that the dialect reads as a text or a number
   String literal() {
     String body = '${_junk(6)}SECRET${_junk(6)}';
-    int form = _r.nextInt(7);
-    switch (form) {
-      case 0:
-        // '..': '' is a quote; MySQL escapes with a backslash, the others
-        // read a backslash as a plain character
-        String s = body.replaceAll("'", "''");
-        if (_my) s = s.replaceAll(r'\', r'\\');
-        return "'$s'";
-      case 1:
-        if (_pg) {
-          return "E'${body.replaceAll(r'\', r'\\').replaceAll("'", r"\'")}'";
-        }
-        return "N'${body.replaceAll("'", "''").replaceAll(r'\', _my ? r'\\' : r'\')}'";
-      case 2:
-        if (_pg) {
-          String tag = _pick(<String>['', 'a', 'tag_1', 'é']);
-          return '\$$tag\$${body.replaceAll(r'$', '')}\$$tag\$';
-        }
-        return "X'7319AB'";
-      case 3:
-        if (_my) {
-          return '"${body.replaceAll(r'\', r'\\').replaceAll('"', '""')}"';
-        }
-        if (_lite) {
-          // SQLite reads "..." as a text when no such column exists
-          return '"${body.replaceAll('"', '""')} @x"';
-        }
-        return "B'0111'";
-      case 4:
-        return _pick(<String>[
-          '73190',
-          '0x7319AB',
-          '7319.5',
-          '.7319',
-          '7319e-3',
-        ]);
-      default:
-        return "'${body.replaceAll("'", "''").replaceAll(r'\', _my ? r'\\' : r'\')}'";
-    }
+    String plain = body.replaceAll("'", "''");
+    String escaped = body.replaceAll(r'\', r'\\').replaceAll("'", r"\'");
+    return _pick(<String Function()>[
+      () => "'${_my ? escaped : plain}'",
+      () =>
+          "${_pick(<String>['E', 'e', 'N', 'n', 'X', 'x', 'B', 'b', 'U&', '_utf8'])}'$escaped'",
+      () =>
+          '\$${_pick(<String>['', 'a', 'tag_1', 'é'])}\$${body.replaceAll(r'$', '')}\$${_pick(<String>['', 'a'])}\$',
+      // "..." is a text on MySQL; on SQLite one that is not a plain name
+      // (a word-like one is the known limit); a name on Postgres
+      () => dialect == SqlDialect.postgres
+          ? "'x'"
+          : '"${body.replaceAll('"', '""')} @"',
+      () => '@\$\$${body.replaceAll(r'$', '')}\$\$',
+      () => _pick(<String>[
+        '73190',
+        '0x7319AB',
+        '7319.5',
+        '.7319',
+        '7319e-3',
+        '7319e+e',
+      ]),
+      () => '${_pick(<String>['@', ':', 'a--', '5--', '@7', ''])}\'$plain\'',
+    ])();
   }
 
-  /// a quoted name: never a mark
   String name() {
-    if (_my) return '`${_junk(5).replaceAll('`', '``')}`';
-    if (_lite) {
-      return _pick(<String>[
-        '"${_pick(<String>['users', 'a_1', 'n\$x', 'é'])}"',
-        '[${_junk(5).replaceAll(']', '').replaceAll(r'\', '')}]',
-        '`${_junk(5).replaceAll('`', '``')}`',
-      ]);
-    }
-    return '"${_junk(5).replaceAll('"', '""')}"';
+    if (_my) return '`${_pick(<String>['users', 'a_1', 'n\$x'])}`';
+    return _pick(<String>['"users"', '"a_1"', 'users', 't.col']);
   }
 
-  /// a comment that holds the mark
   String comment() {
     String body = '${_junk(4)}SECRET${_junk(4)}';
-    List<String> forms = <String>[
-      '-- ${body.replaceAll('\n', '').replaceAll('\r', '')}\n',
-      '/* ${body.replaceAll('*/', '').replaceAll('/*', '')} */',
-    ];
-    if (_my) forms.add('# ${body.replaceAll('\n', '')}\n');
-    if (_pg) {
-      forms.add(
-        '/* a /* ${body.replaceAll('*/', '').replaceAll('/*', '')} */ b */',
-      );
-    }
-    return _pick(forms);
+    return _pick(<String>[
+      '-- ${body.replaceAll('\n', '')}\n',
+      '--${body.replaceAll('\n', '')}\n',
+      '/* ${body.replaceAll('*/', '')} */',
+      '/* a /* ${body.replaceAll('*/', '').replaceAll('/*', '')} */ b */',
+      '# ${body.replaceAll('\n', '')}\n',
+    ]);
   }
 
   String query() {
-    StringBuffer b = StringBuffer('SELECT ');
+    StringBuffer b = StringBuffer(
+      _pick(<String>['SELECT ', 'UPDATE t SET a = ', 'DELETE FROM t WHERE ']),
+    );
     int count = 1 + _r.nextInt(6);
     for (int i = 0; i < count; i++) {
       switch (_r.nextInt(5)) {
@@ -117,17 +116,70 @@ class SqlFuzz {
           b.write(comment());
         default:
           b.write(
-            _pick(<String>[' , ', ' = ', ' AND ', '(', ')', ' FROM t ', ' ? ']),
+            _pick(<String>[
+              ' , ',
+              ' = ',
+              ' AND ',
+              '(',
+              ')',
+              ' ? ',
+              r' $1 ',
+              ' @p0 ',
+              '::int ',
+            ]),
           );
-          if (_pg) b.write(_pick(<String>['::int ', r' $1 ', '']));
       }
-      // sometimes no space: a number right before a quote, eg. `1.e'x'`
-      b.write(_pick(<String>[' ', '\n', '']));
+      b.write(_pick(<String>[' ', '\n']));
+    }
+    return b.toString();
+  }
+}
+
+/// Random byte soup around the mark `mark!7` inside every quote and
+/// comment form. The mark has `!`, so it is never a plain name: in any
+/// dialect it may never show.
+class SqlSoup {
+  SqlSoup(int seed) : _r = Random(seed);
+
+  final Random _r;
+
+  static const String mark = 'mark!7';
+
+  static const String _chars =
+      "abcSELECT \t\n'\"`\\\$-/*#[]{}()@:;,.=<>?0123456789é\u{1F600}eEnNxXbB_";
+
+  static const List<(String, String)> _forms = <(String, String)>[
+    ("'", "'"),
+    ('"', '"'),
+    ('`', '`'),
+    ('[', ']'),
+    ('{', '}'),
+    (r'$$', r'$$'),
+    (r'$t$', r'$t$'),
+    ('/*', '*/'),
+    ('/* /*', '*/ */'),
+    ('--', '\n'),
+    ('-- ', '\n'),
+    ('#', '\n'),
+    ("E'", "'"),
+    ("N'", "'"),
+    ("X'", "'"),
+    (r"'\", "'"),
+    ('@', ''),
+    (':', ''),
+  ];
+
+  String _soup(int max) {
+    StringBuffer b = StringBuffer();
+    int count = _r.nextInt(max);
+    for (int i = 0; i < count; i++) {
+      b.write(_chars[_r.nextInt(_chars.length)]);
     }
     return b.toString();
   }
 
-  /// true when [text] holds a mark
-  static bool leaks(String text) =>
-      text.contains('SECRET') || text.contains('7319');
+  String text() {
+    (String, String) form = _forms[_r.nextInt(_forms.length)];
+    return '${_soup(12)}${form.$1}${_soup(4)}$mark${_soup(4)}${form.$2}${_soup(12)}';
+  }
 }

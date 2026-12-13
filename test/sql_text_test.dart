@@ -8,8 +8,8 @@ const SqlDialect my = SqlDialect.mysql;
 const SqlDialect lite = SqlDialect.sqlite;
 const SqlDialect other = SqlDialect.other;
 
-String clean(String sql, [SqlDialect dialect = pg]) =>
-    SqlText.sanitize(sql, dialect: dialect);
+String? clean(String sql, [SqlDialect dialect = pg]) =>
+    SqlText.clean(sql, dialect: dialect);
 
 void main() {
   group('the SQL of the query builder stays the same string', () {
@@ -41,163 +41,137 @@ void main() {
         for (String sql in e.value) {
           expect(identical(clean(sql, e.key), sql), isTrue, reason: sql);
         }
-        expect(SqlText.parse(clean(e.value.first, e.key)).table, 'users');
+        expect(SqlText.parse(clean(e.value.first, e.key)!).table, 'users');
       });
     }
   });
 
-  test('a backslash in a text hides the rest, on every dialect', () {
+  test('the inputs that leaked from the earlier cleaners are withheld', () {
+    expect(
+      clean(
+        "UPDATE t SET a = a--'line1\nline2', note = 'hunter2' WHERE id = 1",
+        my,
+      ),
+      isNull,
+    );
     for (SqlDialect d in SqlDialect.values) {
+      expect(clean("/* old /* */ SELECT 'x */ hunter2 '", d), isNull);
+      expect(clean("SELECT a #'\n', 'hunter2', 'x'", d), isNull);
+      expect(clean(r'SELECT @$$hunter2$$::int', d), isNull);
       expect(
-        clean(r"SELECT * FROM t WHERE path = 'C:\' AND token = 'abc123'", d),
-        'SELECT * FROM t WHERE path = ?',
-      );
-      expect(
-        clean(
-          r"SELECT * FROM u WHERE a = 'it\'s hunter2secret' AND b = 'x'",
-          d,
-        ),
-        'SELECT * FROM u WHERE a = ?',
+        clean(r"SELECT * FROM t WHERE path = 'C:\' AND t = 'abc'", d),
+        isNull,
       );
     }
   });
 
-  test('a backslash in a quoted name hides the rest', () {
-    expect(clean(r'''SELECT "a\", "b", 'secret', "c" FROM t'''), 'SELECT ?');
-    expect(clean(r"SELECT `a\`, 'secret' FROM t", my), 'SELECT ?');
-  });
-
-  test("E'..', N'..', X'..', B'..' are one literal", () {
+  test('numbers become ? and placeholders stay', () {
     expect(
-      clean("SELECT N'secret', X'DEAD', b'101', e'x'"),
-      'SELECT ?, ?, ?, ?',
+      clean('SELECT a FROM t WHERE x = 1e10 AND y = 0xFF AND z = 2.5'),
+      'SELECT a FROM t WHERE x = ? AND y = ? AND z = ?',
     );
-    expect(clean(r"SELECT E'it\'s secret'"), 'SELECT ?');
-    expect(clean("SELECT name'x'"), 'SELECT name?');
+    expect(
+      clean(r'SELECT a FROM t WHERE b = $1 AND c = $2'),
+      r'SELECT a FROM t WHERE b = $1 AND c = $2',
+    );
+    expect(
+      clean('SELECT col1 FROM t2 WHERE a = :a1 AND b = @b2 AND c = ?', my),
+      'SELECT col1 FROM t2 WHERE a = :a1 AND b = @b2 AND c = ?',
+    );
+    expect(clean('SELECT a::int FROM t'), 'SELECT a::int FROM t');
   });
 
-  test('a number that ends with a prefix letter does not throw', () {
-    for (String sql in <String>["5x.e'E", "1.e'x'", "1e+e'x'", "0xe'e'"]) {
-      for (SqlDialect d in SqlDialect.values) {
-        expect(SqlTextLeak.of(clean(sql, d)), isFalse, reason: '$sql $d');
-      }
+  test('quoted forms by dialect', () {
+    expect(clean('SELECT "a" FROM t'), isNotNull);
+    expect(clean('SELECT "a" FROM t', lite), isNotNull);
+    expect(clean('SELECT "a" FROM t', my), isNull);
+    expect(clean('SELECT "a" FROM t', other), isNull);
+    expect(clean('SELECT `a` FROM t', my), isNotNull);
+    expect(clean('SELECT `a` FROM t', lite), isNotNull);
+    expect(clean('SELECT `a` FROM t'), isNull);
+    expect(clean('SELECT `a` FROM t', other), isNull);
+    // only plain-name content, no doubled quote
+    expect(clean('SELECT "a b" FROM t'), isNull);
+    expect(clean('SELECT "a""b" FROM t'), isNull);
+    expect(clean('SELECT "1a" FROM t'), isNull);
+    // the known limit: SQLite can not tell a word-like "value" from a name
+    expect(clean('SELECT * FROM t WHERE pw = "hunter2"', lite), isNotNull);
+    expect(clean('SELECT * FROM t WHERE e = "ann@x.com"', lite), isNull);
+  });
+
+  test('anything not on the list makes the text unsafe', () {
+    for (String sql in <String>[
+      "SELECT 'x'",
+      'SELECT a -- c',
+      'SELECT a /* c */',
+      'SELECT a # c',
+      r'SELECT a\b',
+      'SELECT a[1]',
+      'SELECT {a}',
+      r'SELECT $x',
+      r'SELECT $1a',
+      'SELECT @7',
+      'SELECT @',
+      'SELECT a */',
+      'SELECT \u0000',
+    ]) {
+      expect(clean(sql), isNull, reason: sql);
     }
   });
 
-  test(r'dollar quotes on Postgres; any other $ hides the rest', () {
-    expect(clean(r'SELECT $$hunter2secret$$'), 'SELECT ?');
-    expect(clean(r'SELECT $tag$a $ b$tag$, $1'), r'SELECT ?, $1');
-    expect(clean(r'SELECT $tag$secret'), 'SELECT ?');
-    expect(clean(r'SELECT $$secret$$', my), 'SELECT ?');
-    expect(clean(r'SELECT $x, 1', lite), 'SELECT ?');
-    expect(clean(r'SELECT $1, $2', lite), r'SELECT $1, $2');
+  test('verbOf gives a known first verb only', () {
+    expect(SqlText.verbOf("  select 'x'"), 'SELECT');
+    expect(SqlText.verbOf("insert'x'"), 'INSERT');
+    expect(SqlText.verbOf("hunter2 'x'"), isNull);
+    expect(SqlText.verbOf('SELECTED'), isNull);
+    expect(SqlText.verbOf(''), isNull);
   });
 
-  test('"..." by dialect', () {
-    String sql = 'SELECT * FROM u WHERE email = "ann@example.com"';
-    expect(clean(sql, my), 'SELECT * FROM u WHERE email = ?');
-    expect(clean(sql, lite), 'SELECT * FROM u WHERE email = ?');
-    expect(clean(sql, other), 'SELECT * FROM u WHERE email = ?');
-    expect(clean(sql), sql);
-    // SQLite: a plain name stays a name
-    expect(clean('SELECT "secret" FROM t', lite), 'SELECT "secret" FROM t');
-    expect(clean('SELECT "se cret" FROM t', lite), 'SELECT ? FROM t');
+  test('a long text is read in one pass; a long unsafe one stops early', () {
+    String safe =
+        'SELECT a FROM t WHERE ${List<String>.generate(3000, (int i) => 'c$i = @p$i').join(' AND ')}';
+    expect(identical(clean(safe), safe), isTrue);
+    expect(clean("SELECT 'x' ${'a' * 100000}"), isNull);
   });
 
-  test('SQLite brackets are names; other engines hide them', () {
-    expect(clean("SELECT [a'b] FROM t", lite), "SELECT [a'b] FROM t");
-    expect(clean("SELECT [a'b] FROM t", other), 'SELECT ? FROM t');
-    // Postgres: a bracket is nothing special, the text in it is hidden
-    expect(clean("SELECT a['secret'] FROM t"), 'SELECT a[?] FROM t');
-  });
-
-  test('backticks hide the rest on Postgres and other engines', () {
-    expect(clean("SELECT `a', 'secret' FROM t"), 'SELECT ?');
-    expect(clean("SELECT `a', 'secret' FROM t", other), 'SELECT ?');
-  });
-
-  test('comments go; a quote in a comment means nothing', () {
-    expect(
-      clean("-- don't\nSELECT * FROM u WHERE pw = 'hunter2secret'"),
-      '\nSELECT * FROM u WHERE pw = ?',
-    );
-    expect(clean("/* it's */ SELECT 'hunter2secret'"), ' SELECT ?');
-    expect(clean("SELECT 1 # it's\n, 'secret'", my), 'SELECT ? \n, ?');
-    expect(clean("/* a /* 'b' */ 'c' */ SELECT 'd'"), ' SELECT ?');
-    expect(clean("SELECT 1 /* open 'secret'"), 'SELECT ? ');
-  });
-
-  test('hex, exponent and decimal numbers are hidden', () {
-    expect(
-      clean('SELECT * FROM u WHERE card = 0xDEADBEEF'),
-      'SELECT * FROM u WHERE card = ?',
-    );
-    expect(
-      clean('SELECT * FROM u WHERE x = 1e10 AND y = 2.5E-3 AND z = .5'),
-      'SELECT * FROM u WHERE x = ? AND y = ? AND z = ?',
-    );
-    expect(
-      clean('SELECT col1 FROM t2 WHERE a = :a1 AND b = @b2'),
-      'SELECT col1 FROM t2 WHERE a = :a1 AND b = @b2',
-    );
-  });
-
-  test('anything that does not end hides the rest', () {
-    expect(clean("SELECT 'hunter2secret AND x = 1"), 'SELECT ?');
-    expect(clean('SELECT "open name'), 'SELECT ?');
-    expect(clean('SELECT `open', my), 'SELECT ?');
-    expect(clean('SELECT [open', lite), 'SELECT ?');
-  });
-
-  test('non-ASCII text and names', () {
-    expect(
-      clean("UPDATE u SET pw='ünïcödé-secret' WHERE id=5"),
-      'UPDATE u SET pw=? WHERE id=?',
-    );
-    expect(
-      clean('SELECT * FROM tablé2 WHERE ünï3 = 4'),
-      'SELECT * FROM tablé2 WHERE ünï3 = ?',
-    );
-  });
-
-  test('a long text is read in one pass', () {
-    String sql =
-        "SELECT * FROM u WHERE ${List<String>.generate(2000, (int i) => "c$i = 'v$i'").join(' AND ')}";
-    expect(sql.length, greaterThan(8 * 1024));
-    String out = clean(sql);
-    expect(out, isNot(contains("'")));
-    expect(out, contains('c1999 = ?'));
-  });
-
-  test('parse reads the sanitized text: no literal becomes a name', () {
-    String sql = clean("SELECT 'x FROM secret_table' FROM users");
-    expect(SqlText.parse(sql).table, 'users');
-  });
-
-  group('fuzz: no literal or comment survives, nothing throws', () {
+  group('fuzz: withheld, or no literal or comment in any output', () {
     for (SqlDialect d in SqlDialect.values) {
       test(d.name, () {
         int checked = 0;
+        int sent = 0;
         for (int seed in <int>[1, 2, 3]) {
           SqlFuzz fuzz = SqlFuzz(seed * 31 + d.index, d);
           for (int k = 0; k < 4000; k++) {
             String sql = fuzz.query();
-            String out = clean(sql, d);
-            SqlText parts = SqlText.parse(out);
-            String name = '${parts.operation ?? ''} ${parts.table ?? ''}';
-            if (SqlFuzz.leaks(out) || SqlFuzz.leaks(name)) {
-              fail('leak ($d, seed $seed, case $k):\n$sql\n-> $out');
+            SqlOut out = SqlOut(sql, d);
+            if (out.text != null) sent++;
+            if (out.shows('SECRET') || out.shows('7319')) {
+              fail('leak ($d, seed $seed, case $k):\n$sql\n-> ${out.text}');
             }
             checked++;
           }
         }
         expect(checked, 12000);
+        // some texts are still sent (numbers, names, placeholders only)
+        expect(sent, greaterThan(0));
       });
     }
   });
-}
 
-/// a mark of the fuzz in a text
-class SqlTextLeak {
-  static bool of(String text) => text.contains("'");
+  test('soup: the mark in any quote or comment never shows', () {
+    int checked = 0;
+    for (int seed in <int>[11, 12, 13]) {
+      SqlSoup soup = SqlSoup(seed);
+      for (int k = 0; k < 5000; k++) {
+        String sql = soup.text();
+        for (SqlDialect d in SqlDialect.values) {
+          if (SqlOut(sql, d).shows(SqlSoup.mark)) {
+            fail('leak ($d, seed $seed, case $k): $sql');
+          }
+          checked++;
+        }
+      }
+    }
+    expect(checked, 60000);
+  });
 }
