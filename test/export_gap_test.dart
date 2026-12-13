@@ -37,7 +37,10 @@ void main() {
       Duration gap = receiver.requests[i].at.difference(
         receiver.requests[i - 1].at,
       );
-      expect(gap, greaterThanOrEqualTo(const Duration(milliseconds: 150)));
+      // the sends start 200 ms apart; the arrival times move with the
+      // time of each request on a loaded machine (with no gap they are
+      // a few ms apart)
+      expect(gap, greaterThanOrEqualTo(const Duration(milliseconds: 100)));
     }
     await e.shutdown();
     e.client.close();

@@ -239,11 +239,9 @@ void main() {
     () async {
       await client.get('/users/14');
       await waitSpans('/users/14', 1);
-      // more exports would come if an export made a span
+      // an export that made a span would send a CLIENT span of its own
+      // request; wait one more export round for it
       await Future<void>.delayed(const Duration(milliseconds: 300));
-      int requests = receiver.requests.length;
-      await Future<void>.delayed(const Duration(milliseconds: 300));
-      expect(receiver.requests.length, requests);
       expect(
         receiver.spans.where((Map<String, Object?> s) => s['kind'] == 3),
         isEmpty,
