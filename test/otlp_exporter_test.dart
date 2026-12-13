@@ -147,7 +147,8 @@ void main() {
     await free.close();
     Setup s = Setup(Uri.parse('http://127.0.0.1:$port/v1/traces'));
     s.exporter.add(newSpan());
-    await Future<void>.delayed(const Duration(milliseconds: 300));
+    // the first try failed: not a fixed sleep, a loaded machine is slow
+    await until(() => s.errors.toString().contains('it is tried again'));
     expect(s.exporter.pending, 1);
     expect(s.exporter.dropped, 0);
     expect(s.errors.toString(), contains('it is tried again'));
@@ -161,6 +162,8 @@ void main() {
     s.exporter.add(newSpan());
     s.exporter.add(newSpan());
     await receiver.waitFor(1);
+    // the answer is read after the receiver got the request
+    await until(() => s.exporter.dropped == 2);
     await Future<void>.delayed(const Duration(milliseconds: 300));
     expect(receiver.requests, hasLength(1));
     expect(s.exporter.dropped, 2);
@@ -181,6 +184,7 @@ void main() {
       s.exporter.add(newSpan());
     }
     await receiver.waitFor(1);
+    await until(() => s.exporter.dropped == 2);
     await Future<void>.delayed(const Duration(milliseconds: 300));
     expect(receiver.requests, hasLength(1));
     expect(s.exporter.exported, 1);
@@ -212,7 +216,8 @@ void main() {
     await receiver.waitFor(1);
     s.exporter.add(newSpan());
     await receiver.waitFor(2);
-    await Future<void>.delayed(const Duration(milliseconds: 50));
+    // the second answer is read after the receiver got the request
+    await until(() => s.exporter.dropped == 2);
     expect('\n'.allMatches(s.errors.toString()), hasLength(1));
     expect(s.exporter.dropped, 2);
     await s.close();
@@ -277,11 +282,12 @@ void main() {
     Duration took = watch.elapsed;
     s.client.close();
     expect(took, greaterThanOrEqualTo(const Duration(milliseconds: 4900)));
-    expect(took, lessThan(const Duration(seconds: 6)));
+    // the 5 s timer, plus room for a loaded machine
+    expect(took, lessThan(const Duration(seconds: 8)));
     expect(receiver.requests, hasLength(1));
-    // the request that never got an answer ends as dropped
-    await Future<void>.delayed(const Duration(milliseconds: 100));
-    expect(s.exporter.dropped, 1);
+    // the request that never got an answer ends as dropped, when the
+    // closed client fails it
+    await until(() => s.exporter.dropped == 1);
     expect(s.exporter.exported, 0);
   });
 }

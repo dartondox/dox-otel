@@ -4,7 +4,17 @@ import 'dart:io';
 
 /// One request that the [Receiver] got.
 class Received {
-  Received(this.method, this.path, this.headers, this.body, this.at);
+  Received(
+    this.method,
+    this.path,
+    this.headers,
+    this.body,
+    this.at, [
+    this.raw = const <int>[],
+  ]);
+
+  /// the bytes of a body that is not JSON (protobuf)
+  final List<int> raw;
 
   final String method;
   final String path;
@@ -88,8 +98,11 @@ class Receiver {
         req.method,
         req.uri.path,
         headers,
-        json.decode(utf8.decode(bytes)) as Map<String, Object?>,
+        req.headers.contentType?.mimeType == 'application/x-protobuf'
+            ? <String, Object?>{'resourceSpans': <Object?>[]}
+            : json.decode(utf8.decode(bytes)) as Map<String, Object?>,
         DateTime.now(),
+        bytes,
       ),
     );
     _got.add(null);

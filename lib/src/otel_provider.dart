@@ -14,9 +14,10 @@ import 'instruments/redis_instrument.dart';
 import 'instruments/schedule_instrument.dart';
 import 'instruments/view_instrument.dart';
 import 'otel_config.dart';
-import 'otel_middleware.dart';
+import 'otel_request_hook.dart';
 import 'otel_tracer.dart';
 import 'otlp_encoder.dart';
+import 'otlp_protobuf_encoder.dart';
 import 'otlp_exporter.dart';
 import 'sampler.dart';
 import 'span_buffer.dart';
@@ -29,8 +30,9 @@ import 'span_buffer.dart';
 /// }
 /// ```
 /// Each isolate gets its own IDs, buffer, exporter and HTTP client;
-/// nothing goes between isolates. When `OtelConfig.enabled` is false it
-/// adds nothing: no middleware, no listener, no zone, no timer.
+/// nothing goes between isolates. When `OtelConfig.enabled` is false, or
+/// `sampleRatio` is 0, it adds nothing: no hook, no listener, no zone, no
+/// timer. Then an incoming `traceparent` is not passed on either.
 class OtelProvider extends DoxProvider implements TracerSource {
   OtelProvider([OtelConfig? config]) : config = config ?? OtelConfig.fromEnv();
 
@@ -38,8 +40,32 @@ class OtelProvider extends DoxProvider implements TracerSource {
 
   OtelTracer? _tracer;
 
-  /// one middleware for the life of the provider: it reads [tracer]
-  late final OtelMiddleware _middleware = OtelMiddleware(this);
+  /// one request hook for the life of the provider: it reads [tracer]
+  late final OtelRequestHook _hook = OtelRequestHook(this);
+
+  /// the provider whose hook runs in this isolate
+  static OtelProvider? _active;
+
+  /// true when the wrapper of dox_otel is in `DoxRequest.around`
+  static bool _put = false;
+
+  /// `DoxRequest.around` has one slot: the wrapper goes in once per
+  /// isolate and calls the wrapper that was there before when dox_otel
+  /// does nothing for a request
+  static void _putAround() {
+    if (_put && DoxRequest.around != null) return;
+    _put = true;
+    RequestAround? previous = DoxRequest.around;
+    DoxRequest.around = previous == null
+        ? _around
+        : (DoxRequest req, RequestHandling handle) =>
+              _around(req, (DoxRequest r) => previous(r, handle));
+  }
+
+  static FutureOr<void> _around(DoxRequest req, RequestHandling handle) {
+    OtelProvider? active = _active;
+    return active == null ? handle(req) : active._hook.around(req, handle);
+  }
 
   /// the started instruments of this isolate
   List<Instrument> _instruments = const <Instrument>[];
@@ -50,7 +76,9 @@ class OtelProvider extends DoxProvider implements TracerSource {
 
   @override
   void setup() {
-    if (!config.enabled) return;
+    // ratio 0: nothing can be sampled, so nothing is set up, the same as
+    // off: no hook, no listener (their hooks cost even when unsampled)
+    if (!config.enabled || config.sampleRatio == 0) return;
     // a second start in the same isolate (tests): the old one stops and
     // sends what it has, not awaited
     OtelTracer? old = _tracer;
@@ -60,12 +88,14 @@ class OtelProvider extends DoxProvider implements TracerSource {
     OtelTracer tracer = OtelTracer(
       config: config,
       ids: ids,
-      sampler: Sampler(config.sampleRatio, ids),
+      sampler: Sampler(config.sampleRatio, parentBased: config.parentBased),
       exporter: OtlpExporter(
         url: config.tracesUrl,
         headers: config.headers,
         client: DoxHttpClient(timeout: config.exportTimeout),
-        encoder: OtlpEncoder(serviceName: config.serviceName),
+        encoder: config.protocol == OtlpProtocol.httpJson
+            ? OtlpEncoder(serviceName: config.serviceName)
+            : OtlpProtobufEncoder(serviceName: config.serviceName),
         buffer: SpanBuffer(
           maxSpans: config.maxQueueSpans,
           maxBytes: config.maxQueueBytes,
@@ -73,11 +103,13 @@ class OtelProvider extends DoxProvider implements TracerSource {
         interval: config.exportInterval,
         batchSize: config.maxBatchSpans,
         timeout: config.exportTimeout,
+        minGap: config.minExportGap,
       ),
     );
     _tracer = tracer;
     if (config.instruments.requests) {
-      Dox().addGlobalMiddleware(_middleware);
+      _active = this;
+      _putAround();
     }
     ExceptionHandler.listen(tracer.recordException);
     _instruments = instrumentsOf(config.instruments, tracer);
@@ -130,6 +162,7 @@ class OtelProvider extends DoxProvider implements TracerSource {
     OtelTracer? tracer = _tracer;
     if (tracer == null) return;
     ExceptionHandler.removeListener(tracer.recordException);
+    if (identical(_active, this)) _active = null;
     for (Instrument instrument in _instruments) {
       instrument.stop();
     }

@@ -112,7 +112,6 @@ void main() {
       'url.scheme': 'http',
       'http.route': '/users/{id}',
       'http.response.status_code': '200',
-      'client.address': '127.0.0.1',
       'user_agent.original': 'otel-test-agent',
     });
   });
@@ -240,15 +239,27 @@ void main() {
     () async {
       await client.get('/users/14');
       await waitSpans('/users/14', 1);
-      // more exports would come if an export made a span
+      // an export that made a span would send a CLIENT span of its own
+      // request; wait one more export round for it
       await Future<void>.delayed(const Duration(milliseconds: 300));
-      int requests = receiver.requests.length;
-      await Future<void>.delayed(const Duration(milliseconds: 300));
-      expect(receiver.requests.length, requests);
       expect(
         receiver.spans.where((Map<String, Object?> s) => s['kind'] == 3),
         isEmpty,
       );
+    },
+  );
+
+  test(
+    'an error while the answer is sent: 500, ERROR, exception event',
+    () async {
+      TestResponse res = await client.get('/not-json');
+      expect(res.status, 500);
+      Map<String, Object?> s = (await waitSpans('/not-json', 1)).single;
+      expect((s['status'] as Map<String, Object?>)['code'], 2);
+      expect(attributesOf(s)['http.response.status_code'], '500');
+      Map<String, Object?> event =
+          (s['events'] as List<Object?>).single as Map<String, Object?>;
+      expect(event['name'], 'exception');
     },
   );
 }

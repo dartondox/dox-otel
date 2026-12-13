@@ -241,7 +241,7 @@ void main() {
     OtelTracer first = provider.tracer!;
     provider.setup();
     expect(provider.tracer, isNot(same(first)));
-    expect(GlobalMiddleware.items.whereType<Object>(), hasLength(1));
+    expect(DoxRequest.around, isNotNull);
     await client.get('/users/1');
     await until(() => receiver.spans.isNotEmpty);
     await Future<void>.delayed(const Duration(milliseconds: 200));

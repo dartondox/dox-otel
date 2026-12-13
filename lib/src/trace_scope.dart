@@ -16,19 +16,27 @@ class TraceScope {
   TraceScope.sampled(Span this.span, {this.traceState})
     : _context = TraceContext(span.traceId, span.spanId, sampled: true),
       _parent = null,
-      _ids = null;
+      _ids = null,
+      _high = 0,
+      _low = 0;
 
   /// The scope of a trace that is not sampled. A [parent] that is not
   /// sampled goes on unchanged. A sampled [parent] (with a ratio of 0)
   /// goes on with a new span ID, since W3C Trace Context changes the
-  /// flag only with a new parent ID. With no parent, a new trace. The
-  /// new IDs are made only when [context] is read.
+  /// flag only with a new parent ID. With no parent, a new trace: the one
+  /// whose trace ID was decided ([traceHigh], [traceLow] of
+  /// `IdGenerator.nextTrace`). The text of the IDs is made only when
+  /// [context] is read.
   TraceScope.unsampled(
     TraceContext? parent,
     IdGenerator this._ids, {
     this.traceState,
+    int traceHigh = 0,
+    int traceLow = 0,
   }) : span = null,
-       _parent = parent;
+       _parent = parent,
+       _high = traceHigh,
+       _low = traceLow;
 
   static final Object _key = Object();
 
@@ -44,6 +52,8 @@ class TraceScope {
   TraceContext? _context;
   final TraceContext? _parent;
   final IdGenerator? _ids;
+  final int _high;
+  final int _low;
 
   /// the trace ID, the current span ID and the sample flag
   TraceContext get context => _context ??= _unsampled();
@@ -52,11 +62,15 @@ class TraceScope {
     TraceContext? parent = _parent;
     if (parent != null && !parent.sampled) return parent;
     IdGenerator ids = _ids!;
-    return TraceContext(
-      parent?.traceId ?? ids.traceId(),
-      ids.spanId(),
-      sampled: false,
-    );
+    String traceId;
+    if (parent != null) {
+      traceId = parent.traceId;
+    } else if ((_high | _low) != 0) {
+      traceId = ids.traceIdOf(_high, _low);
+    } else {
+      traceId = ids.traceId();
+    }
+    return TraceContext(traceId, ids.spanId(), sampled: false);
   }
 
   /// runs [body] in a zone that holds this scope

@@ -21,7 +21,7 @@ class Tracing {
     OtelTracer tracer = OtelTracer(
       config: config,
       ids: ids,
-      sampler: Sampler(config.sampleRatio, ids),
+      sampler: Sampler(config.sampleRatio, parentBased: config.parentBased),
       exporter: OtlpExporter(
         url: config.tracesUrl,
         client: DoxHttpClient(),

@@ -4,7 +4,6 @@ import '../held_scope.dart';
 import '../exception_event.dart';
 import '../otel_tracer.dart';
 import '../span.dart';
-import '../trace_scope.dart';
 import 'instrument.dart';
 
 /// An INTERNAL span for each run of a task of dox_scheduler, named after
@@ -54,7 +53,7 @@ class ScheduleInstrument extends Instrument {
       task.failureHooks.add(_failed);
     }
     Span? span = tracer.startRoot(task.name, SpanKind.internal);
-    if (span == null) return TraceScope.unsampled(null, tracer.ids).run(run);
+    if (span == null) return tracer.unsampledScope().run(run);
     HeldTraceScope scope = HeldTraceScope(
       span,
       maxSpans: tracer.exporter.buffer.maxSpans,

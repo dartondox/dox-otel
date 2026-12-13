@@ -37,6 +37,9 @@ class OtelTracer {
   /// now, in microseconds since the Unix epoch
   int now() => DateTime.now().microsecondsSinceEpoch;
 
+  /// true when there are ignored paths: else the path is not read
+  bool get hasIgnoredPaths => _ignored.isNotEmpty;
+
   /// true when [path] is an ignored path or under one
   bool ignores(String path) {
     if (_ignored.isEmpty) return false;
@@ -70,17 +73,29 @@ class OtelTracer {
   }
 
   /// A new root span (a new trace) for a job or a task, or null when the
-  /// sampler says no. It starts now.
+  /// sampler says no. It starts now. The trace ID is made first, as the
+  /// decision comes from it; for an unsampled run, [unsampledScope] gives
+  /// the scope of that same trace.
   Span? startRoot(String name, SpanKind kind) {
-    if (!sampler.sample(null)) return null;
+    ids.nextTrace();
+    if (!sampler.sampleNew(ids.traceRandomness)) return null;
     return Span(
-      traceId: ids.traceId(),
+      traceId: ids.traceIdOf(ids.traceHigh, ids.traceLow),
       spanId: ids.spanId(),
       name: name,
       kind: kind,
       startMicros: now(),
     );
   }
+
+  /// the scope of the trace that [startRoot] did not sample; call it
+  /// right after, before another trace is made
+  TraceScope unsampledScope() => TraceScope.unsampled(
+    null,
+    ids,
+    traceHigh: ids.traceHigh,
+    traceLow: ids.traceLow,
+  );
 
   /// A finished child span of [parent] that ended now and took
   /// [elapsed]: the hooks tell after the work. Give it to [send].

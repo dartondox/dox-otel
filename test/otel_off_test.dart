@@ -22,6 +22,7 @@ void main() {
     expect(provider.config.enabled, isFalse);
     expect(provider.tracer, isNull);
     expect(GlobalMiddleware.items, isEmpty);
+    expect(DoxRequest.around, isNull);
     TestResponse res = await client.get('/users/1');
     expect((res.json as Map<String, Object?>)['trace'], isNull);
     expect((await client.get('/boom')).status, 500);

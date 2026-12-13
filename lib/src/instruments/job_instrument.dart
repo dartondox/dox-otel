@@ -64,7 +64,7 @@ class _JobSpans extends JobMiddleware {
     String queue = event?.queue ?? job.queue;
     Span? span = tracer.startRoot('process $queue', SpanKind.consumer);
     if (span == null) {
-      return TraceScope.unsampled(null, tracer.ids).run(next);
+      return tracer.unsampledScope().run(next);
     }
     try {
       await TraceScope.sampled(span).run(next);

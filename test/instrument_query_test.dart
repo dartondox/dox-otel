@@ -74,19 +74,24 @@ void main() {
     expect(span['name'], 'SELECT items');
   });
 
-  test('literals of raw SQL become ?', () {
-    expect(
-      SqlText.sanitize(
-        "SELECT * FROM t WHERE a = 'x''y' AND b = 42 AND c = \$1",
+  test('raw SQL with a literal sends no text and no table', () async {
+    Tracing t = await Tracing.start();
+    QueryInstrument instrument = QueryInstrument(t.tracer)..start();
+    addTearDown(instrument.stop);
+    await t.inTrace(
+      () => SqlQueryBuilder().queryOn(
+        SqlQueryBuilder().getDBDriver(),
+        "SELECT * FROM items WHERE 'hunter2' = 'hunter2'",
       ),
-      r'SELECT * FROM t WHERE a = ? AND b = ? AND c = $1',
     );
-    expect(
-      SqlText.sanitize('SELECT col1 FROM t2 WHERE id = @id AND x = 1.5'),
-      'SELECT col1 FROM t2 WHERE id = @id AND x = ?',
-    );
-    expect(SqlText.sanitize("SELECT 'open"), 'SELECT ?');
-    expect(SqlText.sanitize('SELECT 1'), 'SELECT ?');
+    Map<String, Object?> span = (await t.spans()).single;
+    Map<String, Object?> a = attributesOf(span);
+    expect(span['name'], 'SELECT');
+    expect(a['db.operation.name'], 'SELECT');
+    expect(a.containsKey('db.query.text'), isFalse);
+    expect(a.containsKey('db.collection.name'), isFalse);
+    expect(a['dox.db.query.text_withheld'], true);
+    expect('$span', isNot(contains('hunter2')));
   });
 
   test('operation and table', () {
@@ -105,5 +110,52 @@ void main() {
     );
     expect(SqlText.parse('BEGIN').operation, 'BEGIN');
     expect(SqlText.parse('').operation, isNull);
+  });
+
+  test('repeated and many different SQL texts keep the right names', () async {
+    Tracing t = await Tracing.start();
+    QueryInstrument instrument = QueryInstrument(t.tracer)..start();
+    addTearDown(instrument.stop);
+    await t.inTrace(() async {
+      for (int i = 0; i < 3; i++) {
+        await QueryBuilder.table('items').get();
+      }
+      // more texts than the cache keeps: it is cleared and filled again
+      for (int i = 0; i < 600; i++) {
+        await SqlQueryBuilder().queryOn(
+          SqlQueryBuilder().getDBDriver(),
+          'SELECT $i AS n FROM items',
+        );
+      }
+      await QueryBuilder.table('items').get();
+    });
+    List<Map<String, Object?>> spans = await t.spans();
+    List<Object?> names = spans
+        .map((Map<String, Object?> s) => s['name'])
+        .toList();
+    expect(names.where((Object? n) => n == 'SELECT items'), hasLength(604));
+    expect('$spans', isNot(contains('SELECT 599')));
+  });
+
+  test('only safe texts of at most 2 KB are kept in the shape cache', () async {
+    Tracing t = await Tracing.start();
+    QueryInstrument instrument = QueryInstrument(t.tracer)..start();
+    addTearDown(instrument.stop);
+    String long =
+        'SELECT id FROM items WHERE ${List<String>.generate(300, (int i) => 'id = $i').join(' OR ')}';
+    expect(long.length, greaterThan(2048));
+    await t.inTrace(() async {
+      DBDriver db = SqlQueryBuilder().getDBDriver();
+      await SqlQueryBuilder().queryOn(
+        db,
+        "SELECT * FROM items WHERE 'x' = 'x'",
+      );
+      await SqlQueryBuilder().queryOn(db, long);
+    });
+    expect(instrument.keptShapes(SqlDialect.sqlite), 0);
+    await t.inTrace(() => QueryBuilder.table('items').get());
+    expect(instrument.keptShapes(SqlDialect.sqlite), 1);
+    List<Map<String, Object?>> spans = await t.spans();
+    expect(attributesOf(spans[1])['db.query.text'], contains('id = ?'));
   });
 }

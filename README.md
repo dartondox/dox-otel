@@ -1,8 +1,8 @@
 # dox_otel
 
-OpenTelemetry traces for [Dox](https://dartondox.dev) apps. `dox_otel` changes the events of a Dox app into the spans of OpenTelemetry traces. The events are requests, SQL queries, cache calls, Redis commands, outgoing HTTP requests, jobs, scheduled tasks, page renders and emails. `dox_otel` sends the spans with OTLP over HTTP, as JSON.
+OpenTelemetry traces for [Dox](https://dartondox.dev) apps. `dox_otel` changes the events of a Dox app into the spans of OpenTelemetry traces. The events are requests, SQL queries, cache calls, Redis commands, outgoing HTTP requests, jobs, scheduled tasks, page renders and emails. `dox_otel` sends the spans with OTLP over HTTP, as binary protobuf (`http/protobuf`, the default) or as JSON (`http/json`).
 
-One exporter sends to each receiver that accepts OTLP over HTTP with JSON: an OpenTelemetry Collector, Grafana, Sentry or Datadog.
+One exporter sends to each receiver that accepts OTLP over HTTP: an OpenTelemetry Collector, Grafana, Sentry or Datadog.
 
 This version sends traces only. It sends no logs and no metrics.
 
@@ -56,8 +56,24 @@ The provider starts `dox_otel` in each isolate of the web server. It also starts
 | `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` | not set | The full URL for the traces. `dox_otel` uses it as it is. It has priority over the base URL. |
 | `OTEL_EXPORTER_OTLP_HEADERS` | none | The headers of each export request: `key1=value1,key2=value2`. A value can contain `=` and spaces. Percent-encoded text is decoded. |
 | `OTEL_EXPORTER_OTLP_TRACES_HEADERS` | none | More headers, in the same form. A header of this key has priority over a header of `OTEL_EXPORTER_OTLP_HEADERS` with the same name. |
+| `OTEL_EXPORTER_OTLP_PROTOCOL` | `http/protobuf` | The wire format: `http/protobuf` or `http/json`. `grpc` and other values write a warning, and `dox_otel` uses `http/protobuf`. |
+| `OTEL_EXPORTER_OTLP_TRACES_PROTOCOL` | not set | The wire format for the traces. It has priority over `OTEL_EXPORTER_OTLP_PROTOCOL`. |
 | `OTEL_SERVICE_NAME` | `APP_NAME`, then `unknown_service` | The `service.name` of the spans. |
 | `OTEL_SAMPLE_RATIO` | `1` | The part of the new traces that is sampled, from 0 to 1. |
+| `OTEL_SDK_DISABLED` | `false` | `true` (in any letter case) turns `dox_otel` off. It has priority over `OTEL_ENABLED`. Other values are false, and a value that is not `false` writes a warning. |
+| `OTEL_TRACES_SAMPLER` | not set | A standard sampler name. Refer to the table below. When it is set, it has priority over `OTEL_SAMPLE_RATIO`. |
+| `OTEL_TRACES_SAMPLER_ARG` | `1.0` | The ratio of `traceidratio` and `parentbased_traceidratio`, from 0 to 1. A value that is not valid writes a warning, and `dox_otel` uses `1.0`. |
+
+| `OTEL_TRACES_SAMPLER` | `sampleRatio` | A caller decides |
+| --- | --- | --- |
+| `always_on` | 1 | no |
+| `always_off` | 0 | no |
+| `traceidratio` | `OTEL_TRACES_SAMPLER_ARG` | no |
+| `parentbased_always_on` | 1 | yes |
+| `parentbased_always_off` | 0 | yes |
+| `parentbased_traceidratio` | `OTEL_TRACES_SAMPLER_ARG` | yes |
+
+Another name, for example `jaeger_remote` or `xray`, writes one warning line, and `dox_otel` uses `OTEL_SAMPLE_RATIO` with a caller that decides. A ratio of 0 sets up nothing (refer to [Sample ratio](#sample-ratio)). Thus `parentbased_always_off` drops also a trace whose caller is sampled. This is different from the OpenTelemetry SDKs.
 
 `OtelConfig.fromEnv()` also has a parameter for each field that has no `.env` key, for example `ignorePaths`, `instruments` and `exportInterval`. Each parameter has the same default as in the `OtelConfig()` constructor.
 
@@ -77,19 +93,23 @@ When `dox_otel` is off, it adds nothing to the app: no middleware, no listener, 
 | `endpoint` | `String` | `http://localhost:4318` | The base URL of the receiver. The spans go to `<endpoint>/v1/traces`. |
 | `tracesEndpoint` | `String?` | `null` | The full URL for the traces, used as it is. It has priority over `endpoint`. |
 | `headers` | `List<OtelHeader>` | none | The headers of each export request, for example an API key. |
+| `protocol` | `OtlpProtocol` | `httpProtobuf` | The wire format of the export: `OtlpProtocol.httpProtobuf` (`application/x-protobuf`) or `OtlpProtocol.httpJson` (`application/json`). |
 | `serviceName` | `String?` | `APP_NAME`, then `unknown_service` | The `service.name` of the spans. |
 | `sampleRatio` | `double` | `1` | The part of the new traces that is sampled, from 0 to 1. Refer to [Sample ratio](#sample-ratio). |
+| `parentBased` | `bool` | `true` | A request with a valid `traceparent` header uses the decision of the caller. If it is false, the trace ID gives the decision also for that request. |
 | `ignorePaths` | `List<String>` | none | Requests to these paths, and to the paths below them, make no trace. `//` in a path is read as one `/`. |
 | `instruments` | `OtelInstruments` | all on | The sources that make spans. |
-| `captureQueryText` | `bool` | `true` | Sends the SQL text of each query as `db.query.text`. The values of a query are never sent. |
+| `captureQueryText` | `bool` | `true` | Sends the SQL text of each query as `db.query.text`, if the text is safe (refer to [What is never sent](#what-is-never-sent)). The values of a query are never sent. |
 | `hiddenQueryKeys` | `List<String>` | `UrlMask.defaultHiddenKeys` | The query fields of a URL whose values are sent as `REDACTED`. The case of the letters is ignored. |
 | `hiddenKeyPrefixes` | `List<String>` | `session:`, `rate_limit:`, `auth:throttle:` | A cache key with one of these parts is sent up to the end of the part, then `REDACTED`. |
 | `captureExceptionMessage` | `bool` | `false` | Sends the text of an error as `exception.message`. |
+| `captureClientAddress` | `bool` | `false` | Sends the IP address of the client as `client.address`. It is off because the address costs some microseconds for each request, and an IP address is personal data. |
 | `maxExceptionMessageLength` | `int` | `4096` | The maximum number of characters of `exception.message`. The remaining text is cut. |
 | `maxStackTraceLength` | `int` | `16384` | The maximum number of characters of `exception.stacktrace`. |
 | `maxQueryTextLength` | `int` | `8192` | The maximum number of characters of `db.query.text`. |
 | `exportInterval` | `Duration` | 5 seconds | The time that finished spans stay in memory before `dox_otel` sends them. It must be more than 0. |
 | `exportTimeout` | `Duration` | 10 seconds | The time limit of one export request. It must be more than 0. |
+| `minExportGap` | `Duration` | 100 milliseconds | The minimum time between the start of two export requests of one isolate. It limits the export work on the isolate that serves requests. When spans come faster, the buffer drops the oldest spans. Set it to zero for no limit. |
 | `maxBatchSpans` | `int` | `512` | The maximum number of spans in one export request. |
 | `maxQueueSpans` | `int` | `2048` | The maximum number of spans in the buffer of each isolate. |
 | `maxQueueBytes` | `int` | `4194304` (4 MiB) | The approximate maximum number of bytes of spans in the buffer of each isolate. |
@@ -129,8 +149,8 @@ A request, a job run and a task run each start a trace. The other sources make c
 
 | Source | Span kind | Span name | Attributes |
 | --- | --- | --- | --- |
-| Request | SERVER | `{method} {route}`, for example `GET /users/{id}` | `http.request.method`, `url.path`, `url.query`, `url.scheme`, `http.route`, `http.response.status_code`, `client.address`, `user_agent.original` |
-| SQL query (`dox_orm`) | CLIENT | `{operation} {table}`, for example `SELECT users` | `db.system.name`, `db.namespace`, `db.operation.name`, `db.collection.name`, `db.query.text` |
+| Request | SERVER | `{method} {route}`, for example `GET /users/{id}` | `http.request.method`, `url.path`, `url.query`, `url.scheme`, `http.route`, `http.response.status_code`, `user_agent.original`, and `client.address` when `captureClientAddress` is true |
+| SQL query (`dox_orm`) | CLIENT | `{operation} {table}`, for example `SELECT users` | `db.system.name`, `db.namespace`, `db.operation.name`, `db.collection.name`, `db.query.text`, or `dox.db.query.text_withheld` |
 | Cache call (`dox_cache`) | INTERNAL | `cache hit`, `cache missed`, `cache set`, `cache forget`, `cache flush` | `dox.cache.key` |
 | Redis command (`ioredis`) | CLIENT | The command name, for example `GET` | `db.system.name` (`redis`), `db.operation.name` |
 | HTTP client request (`dox_http_client`) | CLIENT | The method, for example `POST` | `http.request.method`, `server.address`, `server.port`, `url.full`, `http.response.status_code` |
@@ -145,7 +165,7 @@ Each export request also has the resource attributes `service.name`, `telemetry.
 
 More data about the spans:
 
-- **Request.** A method that is not a standard HTTP method is sent as `_OTHER`, with the real text in `http.request.method_original`. When the request has no route, the name is only the method.
+- **Request.** A method that is not a standard HTTP method is sent as `_OTHER`, with the real text in `http.request.method_original`. A request that has no route makes no span.
 - **SQL query.** `db.system.name` is `postgresql`, `mysql`, `sqlite` or `other_sql`. A query with more than one table has only the operation as its name.
 - **Job run and task run.** Each run starts a new trace with its own sample decision. The queries of the run are below it. The trace of a job is not connected to the trace of the request that dispatched the job.
 - **Scheduled task run.** The child spans of a run wait until the run ends. A run that a filter or a lock skipped sends no span. A child span that ends after its run, for example after a timeout, goes to the export immediately.
@@ -177,8 +197,9 @@ A `traceparent` header that the app sets on a call stays as it is. Outside a tra
 `sampleRatio` sets the part of the new traces that `dox_otel` samples. A sampled trace is a trace whose spans are made and sent.
 
 - With a ratio of 1, each new trace is sampled. With a ratio of 0.1, approximately 1 of 10 new traces is sampled.
-- A request with a valid `traceparent` header uses the decision of the caller. If the caller is sampled, the request is sampled. If the caller is not sampled, the request is not sampled. Thus a trace through many services is complete or absent.
-- A ratio of 0 sends nothing, also when the caller is sampled. Use it to keep `dox_otel` on and send no spans.
+- The trace ID gives the decision, as the probability sampling of OpenTelemetry does. The last 56 bits of the trace ID are the randomness R. The threshold is T = (1 - ratio) × 2^56. The trace is sampled when R is equal to or more than T. Thus a different service with the same ratio makes the same decision for the same trace ID.
+- A request with a valid `traceparent` header uses the decision of the caller. If the caller is sampled, the request is sampled. If the caller is not sampled, the request is not sampled. Thus a trace through many services is complete or absent. With `parentBased` false (`always_on` or `traceidratio`), the trace ID of the caller gives the decision instead.
+- A ratio of 0 sends nothing, also when the caller is sampled. With a ratio of 0, `dox_otel` adds no hook and no listener, the same as when it is off. Thus a request does not pass an incoming `traceparent` on to its outgoing calls.
 - A request to a path in `ignorePaths` makes no trace and gets no zone. The code in that request makes no spans.
 
 A request that is not sampled makes no span, but it keeps the trace context. Thus an outgoing call in that request sends `traceparent` with flag `00`.
@@ -200,7 +221,11 @@ A trace goes to a different system. Thus `dox_otel` sends only the data in the t
 
 `dox_otel` changes these values before it sends them:
 
-- **Literals in raw SQL.** Each text and each number in the SQL text becomes `?`. Comments are removed. The rules of the database driver (Postgres, MySQL or SQLite) tell which quotes start a text and which quotes start a name. If the end of a part is not sure, `dox_otel` replaces all the remaining SQL text with one `?`. These parts are not sure: a backslash in a quoted text or name, and a text, a name or a comment that does not end. A `$` that is not a placeholder is also not sure, but a Postgres dollar quote is a text. On SQLite, `"..."` with only letters, digits, `_` and `$` stays, because the query builder writes names in this form. Other `"..."` on SQLite becomes `?`. The SQL text of the query builder has no literals, so `dox_otel` sends it as it is.
+- **SQL text.** `dox_otel` sends the SQL text only for a `SELECT`, `INSERT`, `UPDATE`, `DELETE` or `WITH` statement, and only if each part of the text is on a fixed list: names, the quoted names that the query builder writes, placeholders, numbers and plain operators. Each number becomes `?`. Thus the SQL text of the query builder is sent, with each number replaced by `?`.
+  - Each other text is not sent. Then the span has no table and `dox.db.query.text_withheld` is true. The name of the span is the first verb (for example `SELECT` or `SET`). If the first word is not a known verb, the name is the database system (for example `postgresql`).
+  - These query builder forms are not sent: JSON path columns (`meta->a`), `whereJsonContains`, `whereYear`, `whereMonth` and `whereDay` on SQLite, names that start with a digit or that contain a space or `-`, and each raw part with a literal.
+  - Statements that are not on the list, for example `SET`, `CREATE TABLE` and `ALTER TABLE` of a migration, are not sent.
+  - On SQLite, a value in `"..."` with only letters, digits, `_` and `$` passes, because SQLite cannot tell it from a name.
 - **Secret query values in URLs.** The value of a query field in `hiddenQueryKeys` becomes `REDACTED`, in `url.query` and in `url.full`. The default list has, for example, `password`, `token`, `access_token`, `api_key`, `secret`, `code` and `signature`. A key such as `user[password]` is hidden when one of its parts is in the list.
 - **User and password in a URL.** `url.full` has no user info (`user:pass@`) and no fragment (the part after `#`).
 - **Session, rate limit and throttle keys.** A cache key with `session:`, `rate_limit:` or `auth:throttle:` is sent up to the end of that part, then `REDACTED`. Change the list with `hiddenKeyPrefixes`.
@@ -217,7 +242,9 @@ WARNING: `url.path` is the path of the request as it came, and a cache key that 
 
 A request never waits for an export. Finished spans go into a buffer in memory, and a timer sends them in batches.
 
-- **Batches.** `dox_otel` sends the buffer `exportInterval` (5 seconds) after the first span goes into an empty buffer. When the buffer has `maxBatchSpans` (512) spans, `dox_otel` sends a batch immediately. An app with no spans has no timer.
+The export is the main cost of `dox_otel` when it is on. The export runs on the isolate that serves the requests. For a busy app, set `sampleRatio` lower: it is the control for this cost.
+
+- **Batches.** `dox_otel` sends the buffer `exportInterval` (5 seconds) after the first span goes into an empty buffer. When the buffer has `maxBatchSpans` (512) spans, `dox_otel` sends a batch immediately, but a maximum of one export request starts in each `minExportGap` (100 milliseconds). An app with no spans has no timer.
 - **Buffer limits.** The buffer of each isolate holds a maximum of `maxQueueSpans` (2048) spans and approximately `maxQueueBytes` (4 MiB). When the buffer is full, `dox_otel` drops the oldest spans and counts them.
 - **Retry.** After the statuses 408, 429, 502, 503 and 504, and after no answer, the batch goes back into the buffer. `dox_otel` sends it again after a wait. The wait starts at `exportInterval` and doubles after each failure, to a maximum of 60 seconds. A `Retry-After` header in seconds sets the minimum wait, to a maximum of 5 minutes. The minimum wait is always 100 milliseconds.
 - **Drop.** After each other status that is not 2xx, `dox_otel` drops the batch and counts its spans. `dox_otel` does not follow a redirect (3xx), because a redirect to a different host would get the headers of the export, for example an API key. It drops the batch. It does not send again the spans that the receiver rejects in a 2xx answer (`partialSuccess`).
@@ -247,7 +274,7 @@ OTEL_EXPORTER_OTLP_TRACES_ENDPOINT=https://o<orgId>.ingest.sentry.io/api/<projec
 OTEL_EXPORTER_OTLP_TRACES_HEADERS=x-sentry-auth=sentry sentry_key=<public-key>
 ```
 
-- **Not verified:** the Sentry documentation does not say if this endpoint accepts a JSON body. `dox_otel` sends JSON only. Do a test with your project before you use it.
+- `dox_otel` sends protobuf by default, the format of the Sentry documentation. Do a test with your project before you use it.
 - Sentry drops span events. Thus the `exception` event does not show in Sentry. The ERROR status and the `error.type` attribute of the span stay.
 
 ## Send to Datadog
@@ -261,9 +288,9 @@ OTEL_ENABLED=true
 OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4318
 ```
 
-- **Not verified:** the Datadog documentation does not say if the OTLP receiver of the Agent accepts a JSON body.
+- `dox_otel` sends protobuf by default. Use it with the Agent.
 
-**Direct, with no Agent.** The Datadog documentation describes an intake for traces with the path `/v1/traces`, the header `dd-api-key` and the JSON encoding.
+**Direct, with no Agent.** The Datadog documentation describes an intake for traces with the path `/v1/traces`, the header `dd-api-key`, and the `http/protobuf` and `http/json` encodings.
 
 ```bash
 OTEL_ENABLED=true
@@ -283,10 +310,12 @@ This works with `CoreFlags.isolateGroups` on and off.
 ## Known limits
 
 - **Dependencies.** `dox_otel` depends on each package that it instruments: `dox_cache`, `dox_http_client`, `dox_inertia`, `dox_mailer`, `dox_orm`, `dox_queue`, `dox_scheduler`, `dox_view` and `ioredis`. An app that adds `dox_otel` gets all of them, also those that it does not use.
-- **Async middleware path.** With `dox_otel` on, each route runs through the async middleware path of `dox_core`. This is also true for a request that is not sampled.
+- **`dox_core` version.** `dox_otel` uses `DoxRequest.around` of `dox_core`, not a global middleware. Thus a sync request stays sync. `dox_otel` needs the `dox_core` version that has `DoxRequest.around`.
+- **Requests with no SERVER span.** A handler that never completes gives no SERVER span. A request whose body cannot be read (for example bad JSON or a body that is too large, 413) gives no span. A request that matches no route gives no span. A request to a mounted raw handler (for example Socket.IO) gives no span.
 - **Spans with no duration.** The cache, view, Inertia, mail and notification spans have a duration of zero. Their hooks give no time.
 - **Failed SQL query.** A failed SQL query gives no span. Its error is on the span of the request.
 - **Shutdown sequence.** A provider that stops after `OtelProvider` can make spans while it stops. Those spans are not sent.
+- **Memory.** At idle, `dox_otel` adds approximately 1.5 MiB. Finished spans wait in the buffer until the export. At a very high span rate (more than 100,000 spans each second in the test), the Dart VM increases its new space from 8 MB to its maximum of 32 MB for each isolate group. This increase has that fixed limit. It is not a leak.
 - **`dox_http_client` version.** `dox_otel` needs `dox_http_client` 0.0.8 or later. That is the first version with `DoxHttpClient.requestHeaders`.
 
 ## License

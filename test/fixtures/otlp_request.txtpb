@@ -1,0 +1,49 @@
+# ExportTraceServiceRequest in protobuf text format: the input of
+# test/fixtures/otlp_request.bin. Made with protoc from the .proto files
+# of opentelemetry-proto v1.12.0; see test/otlp_protobuf_encoder_test.dart.
+resource_spans {
+  resource {
+    attributes { key: "service.name" value { string_value: "golden" } }
+    attributes { key: "telemetry.sdk.name" value { string_value: "dox_otel" } }
+    attributes { key: "telemetry.sdk.language" value { string_value: "dart" } }
+    attributes { key: "telemetry.sdk.version" value { string_value: "0.0.1" } }
+  }
+  scope_spans {
+    scope { name: "dox_otel" version: "0.0.1" }
+    spans {
+      trace_id: "\x5b\x8e\xff\xf7\x98\x03\x81\x03\xd2\x69\xb6\x33\x81\x3f\xc6\x0c"
+      span_id: "\xee\xe1\x9b\x7e\xc3\xc1\xb1\x74"
+      parent_span_id: "\xee\xe1\x9b\x7e\xc3\xc1\xb1\x73"
+      name: "GET /users/{id}"
+      kind: SPAN_KIND_SERVER
+      start_time_unix_nano: 1765500000000000000
+      end_time_unix_nano: 1765500000012000000
+      attributes { key: "http.request.method" value { string_value: "GET" } }
+      attributes { key: "http.response.status_code" value { int_value: 500 } }
+      attributes { key: "negative" value { int_value: -2 } }
+      attributes { key: "zero" value { int_value: 0 } }
+      attributes { key: "ok" value { bool_value: false } }
+      attributes { key: "ratio" value { double_value: 0.25 } }
+      attributes { key: "nan" value { double_value: nan } }
+      attributes { key: "inf" value { double_value: -inf } }
+      attributes { key: "text" value { string_value: "é 😀 \"q\" ✓" } }
+      attributes { key: "empty" value { string_value: "" } }
+      attributes { key: "long" value { string_value: "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx" } }
+      events {
+        time_unix_nano: 1765500000011000000
+        name: "exception"
+        attributes { key: "exception.type" value { string_value: "StateError" } }
+      }
+      status { message: "boom" code: STATUS_CODE_ERROR }
+    }
+    spans {
+      trace_id: "\x5b\x8e\xff\xf7\x98\x03\x81\x03\xd2\x69\xb6\x33\x81\x3f\xc6\x0c"
+      span_id: "\xee\xe1\x9b\x7e\xc3\xc1\xb1\x75"
+      name: "SELECT users"
+      kind: SPAN_KIND_CLIENT
+      start_time_unix_nano: 1765500000001000000
+      end_time_unix_nano: 1765500000002500000
+      status { code: STATUS_CODE_OK }
+    }
+  }
+}

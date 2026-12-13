@@ -3,11 +3,10 @@ import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
 
-import 'package:dox_core/dox_core.dart' show JSON;
 import 'package:dox_http_client/dox_http_client.dart';
 
 import 'otel_header.dart';
-import 'otlp_encoder.dart';
+import 'otlp_body.dart';
 import 'span.dart';
 import 'span_buffer.dart';
 
@@ -47,11 +46,12 @@ class OtlpExporter {
     this.batchSize = 512,
     this.timeout = const Duration(seconds: 10),
     this.maxBackoff = const Duration(seconds: 60),
+    this.minGap = Duration.zero,
     StringSink? errors,
     Random? random,
   }) : _headers = <String, String>{
          for (OtelHeader h in headers) h.name: h.value,
-         'content-type': 'application/json',
+         'content-type': encoder.contentType,
        },
        _errors = errors ?? stderr,
        _random = random ?? Random() {
@@ -69,6 +69,9 @@ class OtlpExporter {
         throw ArgumentError.value(d.$1, d.$2, 'must be more than 0');
       }
     }
+    if (minGap.isNegative) {
+      throw ArgumentError.value(minGap, 'minGap', 'negative');
+    }
   }
 
   /// `<endpoint>/v1/traces`
@@ -85,11 +88,20 @@ class OtlpExporter {
   /// the longest wait after failures
   final Duration maxBackoff;
 
+  /// The shortest time from the start of one export request to the start
+  /// of the next. It caps the work of the export on the isolate that
+  /// serves requests: when spans come faster, the buffer drops the
+  /// oldest. Zero: no cap.
+  final Duration minGap;
+
+  /// [_clock] time of the start of the last export request
+  Duration? _lastSend;
+
   /// The client of the exports. Close it after [shutdown]: that ends a
   /// request that still runs.
   final DoxHttpClient client;
 
-  final OtlpEncoder encoder;
+  final OtlpBody encoder;
 
   final SpanBuffer buffer;
 
@@ -106,8 +118,8 @@ class OtlpExporter {
 
   Timer? _timer;
 
-  /// true while [_timer] is a send with no wait
-  bool _soon = false;
+  /// [_clock] time when [_timer] fires
+  Duration _timerDue = Duration.zero;
 
   /// the send that runs now, or null
   Future<void>? _sending;
@@ -151,7 +163,10 @@ class OtlpExporter {
     // dropped for its size: nothing to send
     if (buffer.isEmpty || _sending != null) return;
     if (buffer.length >= batchSize && _backoff == Duration.zero) {
-      if (!_soon) _schedule(Duration.zero);
+      // a full batch goes at the end of the gap (now, without one): a
+      // timer that fires later is set again
+      Duration gap = _gapLeft();
+      if (_timer == null || _timerDue > _clock.elapsed + gap) _schedule(gap);
     } else {
       _timer ??= _newTimer(_nextWait());
     }
@@ -193,13 +208,12 @@ class OtlpExporter {
   }
 
   Timer _newTimer(Duration wait) {
-    _soon = wait == Duration.zero;
+    _timerDue = _clock.elapsed + wait;
     return Zone.root.createTimer(wait, _onTimer);
   }
 
   void _onTimer() {
     _timer = null;
-    _soon = false;
     // with spans, the loop waits before it ends, so [_sending] is set
     // before its `finally` clears it
     if (_closed || _sending != null || buffer.isEmpty) return;
@@ -212,7 +226,7 @@ class OtlpExporter {
     try {
       while (!buffer.isEmpty) {
         if (!await _sendBatch()) break;
-        if (buffer.length < batchSize) break;
+        if (buffer.length < batchSize || minGap > Duration.zero) break;
       }
     } finally {
       _sending = null;
@@ -223,7 +237,7 @@ class OtlpExporter {
   Duration _nextWait() {
     Duration wait;
     if (_backoff == Duration.zero) {
-      wait = buffer.length >= batchSize ? Duration.zero : interval;
+      wait = buffer.length >= batchSize ? _gapLeft() : interval;
     } else {
       // jitter: half to all of the wait
       wait = _backoff * (0.5 + _random.nextDouble() / 2);
@@ -232,11 +246,20 @@ class OtlpExporter {
     return wait < _retryAfter ? _retryAfter : wait;
   }
 
+  /// what is left of [minGap] since the last export request
+  Duration _gapLeft() {
+    Duration? last = _lastSend;
+    if (minGap == Duration.zero || last == null) return Duration.zero;
+    Duration left = minGap - (_clock.elapsed - last);
+    return left.isNegative ? Duration.zero : left;
+  }
+
   /// Sends one batch. False when it went back to the buffer for a new
   /// try. Never throws.
   Future<bool> _sendBatch() async {
     List<Span> batch = buffer.take(batchSize);
     if (batch.isEmpty) return true;
+    _lastSend = _clock.elapsed;
     Uint8List body;
     try {
       body = encoder.encode(batch);
@@ -264,7 +287,7 @@ class OtlpExporter {
     if (status >= 200 && status < 300) {
       _backoff = Duration.zero;
       _retryAfter = Duration.zero;
-      int rejected = _rejected(res).clamp(0, batch.length);
+      int rejected = _rejected(res, encoder).clamp(0, batch.length);
       exported += batch.length - rejected;
       if (rejected > 0) {
         _drop(rejected, 'the receiver rejected $rejected spans');
@@ -272,10 +295,17 @@ class OtlpExporter {
       return true;
     }
     if (_retryable.contains(status)) {
-      _retry(batch, res.header('retry-after'), 'export to $url got $status');
+      _retry(
+        batch,
+        res.header('retry-after'),
+        'export to $url got $status${_why(res)}',
+      );
       return false;
     }
-    _drop(batch.length, 'export to $url got $status; the batch is dropped');
+    _drop(
+      batch.length,
+      'export to $url got $status${_why(res)}; the batch is dropped',
+    );
     return true;
   }
 
@@ -309,21 +339,28 @@ class OtlpExporter {
     _retryAfter = asked > _maxRetryAfter ? _maxRetryAfter : asked;
   }
 
-  /// `partialSuccess.rejectedSpans` of a 2xx answer, or 0
-  static int _rejected(DoxHttpClientResponse res) {
+  /// `partial_success.rejected_spans` of a 2xx answer, or 0
+  static int _rejected(DoxHttpClientResponse res, OtlpBody encoder) {
     if (res.bodyBytes.isEmpty) return 0;
     try {
-      Object? body = JSON.parse(res.bodyBytes);
-      if (body is! Map) return 0;
-      Object? partial = body['partialSuccess'];
-      if (partial is! Map) return 0;
-      Object? rejected = partial['rejectedSpans'];
-      if (rejected is int) return rejected;
-      if (rejected is String) return int.tryParse(rejected) ?? 0;
+      return encoder.rejectedSpans(res.bodyBytes);
     } catch (_) {
-      // a body that is not JSON: the spans were taken
+      return 0;
     }
-    return 0;
+  }
+
+  /// ` (message)`: the `Status` message of an error answer, cut, or ''
+  String _why(DoxHttpClientResponse res) {
+    if (res.bodyBytes.isEmpty) return '';
+    String? message;
+    try {
+      message = encoder.errorMessage(res.bodyBytes);
+    } catch (_) {
+      message = null;
+    }
+    if (message == null || message.isEmpty) return '';
+    String cut = message.length > 200 ? message.substring(0, 200) : message;
+    return ' ($cut)';
   }
 
   /// one line to [_errors], at most once per minute unless [always]
