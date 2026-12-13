@@ -1,86 +1,199 @@
 import 'dart:collection';
+import 'dart:typed_data';
 
+import 'otlp_body.dart';
 import 'span.dart';
 
-/// The finished spans of one isolate that wait for the export.
+/// The encoded spans of one isolate that wait for the export.
 ///
-/// It holds at most [maxSpans] spans and about [maxBytes] bytes. When a
-/// new span makes it go over, the oldest spans go and [dropped] counts
-/// them. The bytes are an estimate made once per span when it is added:
-/// the lengths of its texts plus a fixed part for each field. Text is
-/// counted in UTF-16 units, so text that is not ASCII counts low.
-class SpanBuffer {
+/// A span is encoded when it ends (`OtlpBody.writeRecord`), and only its
+/// bytes wait here, in a few reused 64 KB chunks: no span object lives
+/// on until the export, so the spans die young and the buffer makes no
+/// garbage of its own.
+///
+/// It holds at most [maxSpans] spans and [maxBytes] bytes (the real
+/// encoded bytes). When a new span makes it go over, the oldest spans go
+/// and [dropped] counts them. A batch that failed and waits for a new try
+/// ([putBack]) is the oldest: it goes first.
+class SpanBuffer implements SpanRecords {
   SpanBuffer({this.maxSpans = 2048, this.maxBytes = 4 * 1024 * 1024}) {
     if (maxSpans < 1 || maxBytes < 1) {
       throw ArgumentError('maxSpans and maxBytes must be 1 or more');
     }
+    _chunkOf = List<_Chunk?>.filled(maxSpans, null);
+    _offsetOf = Int32List(maxSpans);
+    _lengthOf = Int32List(maxSpans);
   }
 
   final int maxSpans;
 
   final int maxBytes;
 
-  final ListQueue<Span> _spans = ListQueue<Span>();
+  static const int _chunkSize = 64 * 1024;
 
-  /// the estimate of each span of [_spans], in the same order
-  final ListQueue<int> _sizes = ListQueue<int>();
+  /// the chunks in use, oldest first; the last one takes new records
+  final ListQueue<_Chunk> _chunks = ListQueue<_Chunk>();
 
+  /// chunks that are free to use again (at most 2 are kept)
+  final List<_Chunk> _free = <_Chunk>[];
+
+  /// the records, a ring: chunk, offset and length of each
+  late final List<_Chunk?> _chunkOf;
+  late final Int32List _offsetOf;
+  late final Int32List _lengthOf;
+  int _head = 0;
+  int _count = 0;
   int _bytes = 0;
+
+  /// a request that failed and waits for a new try, and its spans
+  Uint8List? _held;
+  int _heldCount = 0;
 
   /// the spans that were dropped because the buffer was full
   int dropped = 0;
 
-  int get length => _spans.length;
+  /// the spans of the last [takeRequest]
+  int lastCount = 0;
 
-  bool get isEmpty => _spans.isEmpty;
+  /// the spans that wait, also those of a request that waits for a new
+  /// try
+  int get length => _count + _heldCount;
 
-  /// the estimated bytes of the spans in the buffer
-  int get bytes => _bytes;
+  bool get isEmpty => length == 0;
 
-  void add(Span span) {
-    int size = estimate(span);
+  /// the bytes of the spans that wait
+  int get bytes => _bytes + (_held?.length ?? 0);
+
+  /// Copies the encoded span [record] (its first [length] bytes, all by
+  /// default) in. False when it alone is bigger than [maxBytes]: then it
+  /// is dropped and counted.
+  bool add(Uint8List record, [int? length]) {
+    int size = length ?? record.length;
     if (size > maxBytes) {
       dropped++;
-      return;
+      return false;
     }
-    _spans.addLast(span);
-    _sizes.addLast(size);
+    _makeRoom(size);
+    _Chunk chunk = _chunkFor(size);
+    int at = chunk.used;
+    chunk.bytes.setRange(at, at + size, record);
+    chunk.used += size;
+    chunk.live++;
+    int slot = (_head + _count) % maxSpans;
+    _chunkOf[slot] = chunk;
+    _offsetOf[slot] = at;
+    _lengthOf[slot] = size;
+    _count++;
     _bytes += size;
-    _trim();
+    return true;
   }
 
-  /// takes the oldest spans, at most [max]
-  List<Span> take(int max) {
-    int count = max < _spans.length ? max : _spans.length;
-    List<Span> out = <Span>[];
-    for (int i = 0; i < count; i++) {
-      out.add(_spans.removeFirst());
-      _bytes -= _sizes.removeFirst();
-    }
-    return out;
-  }
-
-  /// Puts [spans] of [take] back in front, for a new try. They are the
-  /// oldest, so they go first when the buffer is over its limits.
-  void putBack(List<Span> spans) {
-    for (int i = spans.length - 1; i >= 0; i--) {
-      int size = estimate(spans[i]);
-      _spans.addFirst(spans[i]);
-      _sizes.addFirst(size);
-      _bytes += size;
-    }
-    _trim();
-  }
-
-  void _trim() {
-    while (_spans.length > maxSpans || _bytes > maxBytes) {
-      _spans.removeFirst();
-      _bytes -= _sizes.removeFirst();
+  /// drops the oldest (the waiting request first) until [size] more
+  /// bytes and one more span fit
+  void _makeRoom(int size) {
+    while (length >= maxSpans || bytes + size > maxBytes) {
+      Uint8List? held = _held;
+      if (held != null) {
+        dropped += _heldCount;
+        _held = null;
+        _heldCount = 0;
+        continue;
+      }
+      if (_count == 0) return;
+      _removeOldest();
       dropped++;
     }
   }
 
-  /// about how many bytes [span] needs in memory and in the JSON body
+  _Chunk _chunkFor(int size) {
+    if (_chunks.isNotEmpty) {
+      _Chunk last = _chunks.last;
+      if (last.bytes.length - last.used >= size) return last;
+    }
+    _Chunk chunk;
+    if (size <= _chunkSize && _free.isNotEmpty) {
+      chunk = _free.removeLast();
+    } else {
+      chunk = _Chunk(Uint8List(size > _chunkSize ? size : _chunkSize));
+    }
+    chunk.used = 0;
+    chunk.live = 0;
+    _chunks.addLast(chunk);
+    return chunk;
+  }
+
+  void _removeOldest() {
+    int slot = _head;
+    _bytes -= _lengthOf[slot];
+    _head = (_head + 1) % maxSpans;
+    _count--;
+    _chunkOf[slot]!.live--;
+    _chunkOf[slot] = null;
+    // a chunk with no live record, that takes no new ones, is free
+    while (_chunks.isNotEmpty &&
+        _chunks.first.live == 0 &&
+        (_chunks.length > 1 || _count == 0)) {
+      _Chunk done = _chunks.removeFirst();
+      if (done.bytes.length == _chunkSize && _free.length < 2) {
+        _free.add(done);
+      }
+    }
+  }
+
+  /// The body of one export request with the oldest spans, at most
+  /// [max] (a request that waits for a new try first, as it is); null
+  /// when there is none. [lastCount] says how many spans it has. The
+  /// spans leave the buffer.
+  Uint8List? takeRequest(int max, OtlpBody body) {
+    Uint8List? held = _held;
+    if (held != null) {
+      lastCount = _heldCount;
+      _held = null;
+      _heldCount = 0;
+      return held;
+    }
+    int count = max < _count ? max : _count;
+    if (count == 0) return null;
+    Uint8List request = body.join(this, count);
+    for (int i = 0; i < count; i++) {
+      _removeOldest();
+    }
+    lastCount = count;
+    return request;
+  }
+
+  /// Puts the [request] of [count] spans back, as the oldest, for a new
+  /// try. It goes first when the buffer is over its limits.
+  void putBack(Uint8List request, int count) {
+    _held = request;
+    _heldCount = count;
+    _makeRoom(0);
+  }
+
+  /// drops all that waits; gives how many spans that was
+  int discard() {
+    int left = length;
+    _held = null;
+    _heldCount = 0;
+    while (_count > 0) {
+      _removeOldest();
+    }
+    return left;
+  }
+
+  @override
+  int recordLength(int index) => _lengthOf[(_head + index) % maxSpans];
+
+  @override
+  int copyRecord(int index, Uint8List out, int at) {
+    int slot = (_head + index) % maxSpans;
+    int size = _lengthOf[slot];
+    out.setRange(at, at + size, _chunkOf[slot]!.bytes, _offsetOf[slot]);
+    return at + size;
+  }
+
+  /// About how many bytes [span] needs in memory, for the spans of a
+  /// task run that wait as objects until the run ends.
   static int estimate(Span span) {
     int size = 220 + span.name.length;
     size += _attributes(span.attributes);
@@ -103,4 +216,12 @@ class SpanBuffer {
     }
     return size;
   }
+}
+
+class _Chunk {
+  _Chunk(this.bytes);
+
+  final Uint8List bytes;
+  int used = 0;
+  int live = 0;
 }

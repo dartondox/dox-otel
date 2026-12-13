@@ -158,4 +158,23 @@ void main() {
       expect(body.sublist(at + 1, at + 9), <int>[0, 0, 0, 0, 0, 0, 0xF8, 0x7F]);
     }
   });
+
+  test('records joined from the buffer equal encode, for both encoders', () {
+    for (OtlpBody body in <OtlpBody>[
+      OtlpProtobufEncoder(serviceName: 'golden'),
+      OtlpEncoder(serviceName: 'golden'),
+    ]) {
+      SpanBuffer buffer = SpanBuffer();
+      List<Span> spans = <Span>[for (int i = 0; i < 50; i++) ...goldenSpans()];
+      for (Span s in spans) {
+        int length = body.writeRecord(s);
+        buffer.add(body.record, length);
+      }
+      expect(buffer.takeRequest(1000, body), body.encode(spans));
+    }
+    expect(
+      OtlpProtobufEncoder(serviceName: 'golden').join(SpanBuffer(), 0),
+      OtlpProtobufEncoder(serviceName: 'golden').encode(<Span>[]),
+    );
+  });
 }

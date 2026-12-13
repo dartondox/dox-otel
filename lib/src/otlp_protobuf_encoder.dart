@@ -81,6 +81,83 @@ class OtlpProtobufEncoder implements OtlpBody {
     }
   }
 
+  /// `ResourceSpans.resource = 1` and `ScopeSpans.scope = 1`, made once
+  late final Uint8List _resourceField = _fixed(_writeResource);
+  late final Uint8List _scopeField = _fixed(_writeScope);
+
+  Uint8List _fixed(void Function() write) {
+    _n = 0;
+    write();
+    return Uint8List.fromList(Uint8List.sublistView(_b, 0, _n));
+  }
+
+  void _writeResource() {
+    int res = _open(1, 2);
+    for (Attribute a in _resource) {
+      _keyValue(1, a);
+    }
+    _close(res, 2);
+  }
+
+  void _writeScope() {
+    int scope = _open(1, 1);
+    _string(1, scopeName);
+    _string(2, otelVersion);
+    _close(scope, 1);
+  }
+
+  /// `ScopeSpans.spans = 2` of [span] alone, in the buffer of this
+  /// encoder ([record]), with no new object
+  @override
+  int writeRecord(Span span) {
+    _n = 0;
+    _span(span);
+    return _n;
+  }
+
+  @override
+  Uint8List get record => _b;
+
+  /// the request around the first [count] records: the lengths of the
+  /// outer messages come from the record lengths, then each record is
+  /// copied once
+  @override
+  Uint8List join(SpanRecords records, int count) {
+    Uint8List resource = _resourceField;
+    Uint8List scope = _scopeField;
+    int spans = 0;
+    for (int i = 0; i < count; i++) {
+      spans += records.recordLength(i);
+    }
+    int scopeSpans = scope.length + spans;
+    int resourceSpans =
+        resource.length + 1 + _varintSize(scopeSpans) + scopeSpans;
+    int total = 1 + _varintSize(resourceSpans) + resourceSpans;
+    Uint8List out = Uint8List(total);
+    int at = 0;
+    out[at++] = 0x0A; // ExportTraceServiceRequest.resource_spans = 1
+    at = _putVarint(out, at, resourceSpans);
+    out.setRange(at, at + resource.length, resource);
+    at += resource.length;
+    out[at++] = 0x12; // ResourceSpans.scope_spans = 2
+    at = _putVarint(out, at, scopeSpans);
+    out.setRange(at, at + scope.length, scope);
+    at += scope.length;
+    for (int i = 0; i < count; i++) {
+      at = records.copyRecord(i, out, at);
+    }
+    return out;
+  }
+
+  static int _putVarint(Uint8List out, int at, int value) {
+    while (value >= 0x80) {
+      out[at++] = (value & 0x7F) | 0x80;
+      value >>= 7;
+    }
+    out[at++] = value;
+    return at;
+  }
+
   /// ScopeSpans.spans = 2
   void _span(Span s) {
     int at = _open(2, 2);

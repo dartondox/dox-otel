@@ -159,7 +159,14 @@ class OtlpExporter {
       _dropped++;
       return;
     }
-    buffer.add(span);
+    // encoded now: only the bytes wait, so the span objects die young
+    try {
+      int length = encoder.writeRecord(span);
+      buffer.add(encoder.record, length);
+    } catch (error) {
+      _drop(1, 'a span could not be encoded: $error');
+      return;
+    }
     // dropped for its size: nothing to send
     if (buffer.isEmpty || _sending != null) return;
     if (buffer.length >= batchSize && _backoff == Duration.zero) {
@@ -188,8 +195,7 @@ class OtlpExporter {
     }
     int left = buffer.length;
     if (left > 0) {
-      _dropped += left;
-      buffer.take(left);
+      _dropped += buffer.discard();
       _write('$left spans were not sent at shutdown', always: true);
     }
   }
@@ -257,16 +263,16 @@ class OtlpExporter {
   /// Sends one batch. False when it went back to the buffer for a new
   /// try. Never throws.
   Future<bool> _sendBatch() async {
-    List<Span> batch = buffer.take(batchSize);
-    if (batch.isEmpty) return true;
-    _lastSend = _clock.elapsed;
-    Uint8List body;
+    Uint8List? body;
     try {
-      body = encoder.encode(batch);
+      body = buffer.takeRequest(batchSize, encoder);
     } catch (error) {
-      _drop(batch.length, 'a batch could not be encoded: $error');
+      _drop(buffer.discard(), 'a batch could not be made: $error');
       return true;
     }
+    if (body == null) return true;
+    int count = buffer.lastCount;
+    _lastSend = _clock.elapsed;
     DoxHttpClientResponse res;
     try {
       res = await client.send(
@@ -280,15 +286,15 @@ class OtlpExporter {
         followRedirects: false,
       );
     } catch (error) {
-      _retry(batch, null, 'export to $url failed: $error');
+      _retry(body, count, null, 'export to $url failed: $error');
       return false;
     }
     int status = res.statusCode;
     if (status >= 200 && status < 300) {
       _backoff = Duration.zero;
       _retryAfter = Duration.zero;
-      int rejected = _rejected(res, encoder).clamp(0, batch.length);
-      exported += batch.length - rejected;
+      int rejected = _rejected(res, encoder).clamp(0, count);
+      exported += count - rejected;
       if (rejected > 0) {
         _drop(rejected, 'the receiver rejected $rejected spans');
       }
@@ -296,14 +302,15 @@ class OtlpExporter {
     }
     if (_retryable.contains(status)) {
       _retry(
-        batch,
+        body,
+        count,
         res.header('retry-after'),
         'export to $url got $status${_why(res)}',
       );
       return false;
     }
     _drop(
-      batch.length,
+      count,
       'export to $url got $status${_why(res)}; the batch is dropped',
     );
     return true;
@@ -314,14 +321,15 @@ class OtlpExporter {
     _write(why);
   }
 
-  /// [batch] goes back for a new try; after [shutdown] there is none
-  void _retry(List<Span> batch, String? retryAfter, String why) {
+  /// the request [body] of [count] spans goes back for a new try; after
+  /// [shutdown] there is none
+  void _retry(Uint8List body, int count, String? retryAfter, String why) {
     if (_closed) {
-      _dropped += batch.length;
+      _dropped += count;
       _write('$why; shutdown, the batch is dropped', always: true);
       return;
     }
-    buffer.putBack(batch);
+    buffer.putBack(body, count);
     _failed(retryAfter);
     _write('$why; it is tried again');
   }

@@ -48,6 +48,39 @@ class OtlpEncoder implements OtlpBody {
   @override
   Uint8List encode(List<Span> spans) => _bytes.convert(_Body(this, spans));
 
+  Uint8List _record = Uint8List(0);
+
+  /// one span as JSON (a list of its own)
+  @override
+  int writeRecord(Span span) {
+    _record = _bytes.convert(_SpanOnly(span));
+    return _record.length;
+  }
+
+  @override
+  Uint8List get record => _record;
+
+  static final Uint8List _tailBytes = Uint8List.fromList(']}]}]}'.codeUnits);
+
+  /// the head, the first [count] records with commas, the tail
+  @override
+  Uint8List join(SpanRecords records, int count) {
+    Uint8List head = _head.bytes;
+    int total = head.length + (count > 0 ? count - 1 : 0) + _tailBytes.length;
+    for (int i = 0; i < count; i++) {
+      total += records.recordLength(i);
+    }
+    Uint8List out = Uint8List(total);
+    out.setRange(0, head.length, head);
+    int at = head.length;
+    for (int i = 0; i < count; i++) {
+      if (i > 0) out[at++] = 0x2C;
+      at = records.copyRecord(i, out, at);
+    }
+    out.setRange(at, at + _tailBytes.length, _tailBytes);
+    return out;
+  }
+
   /// `partialSuccess.rejectedSpans` of a JSON answer, or 0
   @override
   int rejectedSpans(Uint8List body) {
@@ -211,6 +244,15 @@ class OtlpEncoder implements OtlpBody {
     }
     w.run(_close);
   }
+}
+
+class _SpanOnly implements JsonWritable {
+  _SpanOnly(this.span);
+
+  final Span span;
+
+  @override
+  void writeJson(JsonWriter writer) => OtlpEncoder._writeSpan(writer, span);
 }
 
 class _Body implements JsonWritable {

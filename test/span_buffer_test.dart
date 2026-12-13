@@ -1,84 +1,141 @@
+import 'dart:convert';
+import 'dart:typed_data';
+
 import 'package:dox_otel/dox_otel.dart';
 import 'package:test/test.dart';
 
-Span span(String name, {List<Attribute>? attributes}) => Span(
-  traceId: '5b8efff798038103d269b633813fc60c',
-  spanId: 'eee19b7ec3c1b174',
-  name: name,
-  kind: SpanKind.internal,
-  startMicros: 1,
-  endMicros: 2,
-  attributes: attributes,
-);
+/// joins text records with `|`, to read what a request holds
+class TextBody implements OtlpBody {
+  @override
+  String get contentType => 'text/plain';
 
-List<String> names(List<Span> spans) => <String>[for (Span s in spans) s.name];
+  @override
+  Uint8List encode(List<Span> spans) => throw UnimplementedError();
+
+  Uint8List _last = Uint8List(0);
+
+  @override
+  int writeRecord(Span span) {
+    _last = Uint8List.fromList(utf8.encode(span.name));
+    return _last.length;
+  }
+
+  @override
+  Uint8List get record => _last;
+
+  @override
+  Uint8List join(SpanRecords records, int count) {
+    BytesBuilder b = BytesBuilder();
+    for (int i = 0; i < count; i++) {
+      if (i > 0) b.addByte(0x7C);
+      Uint8List one = Uint8List(records.recordLength(i));
+      records.copyRecord(i, one, 0);
+      b.add(one);
+    }
+    return b.toBytes();
+  }
+
+  @override
+  int rejectedSpans(Uint8List body) => 0;
+
+  @override
+  String? errorMessage(Uint8List body) => null;
+}
+
+final TextBody text = TextBody();
+
+Uint8List rec(String name) => Uint8List.fromList(utf8.encode(name));
+
+String take(SpanBuffer b, int max) {
+  Uint8List? request = b.takeRequest(max, text);
+  return request == null ? '' : utf8.decode(request);
+}
 
 void main() {
   test('over maxSpans, the oldest spans go and are counted', () {
     SpanBuffer buffer = SpanBuffer(maxSpans: 3);
     for (int i = 0; i < 5; i++) {
-      buffer.add(span('s$i'));
+      buffer.add(rec('s$i'));
     }
     expect(buffer.length, 3);
     expect(buffer.dropped, 2);
-    expect(names(buffer.take(10)), <String>['s2', 's3', 's4']);
+    expect(take(buffer, 10), 's2|s3|s4');
+    expect(buffer.lastCount, 3);
     expect(buffer.isEmpty, isTrue);
     expect(buffer.bytes, 0);
   });
 
-  test('over maxBytes, the oldest spans go and are counted', () {
-    int one = SpanBuffer.estimate(span('a'));
-    SpanBuffer buffer = SpanBuffer(maxBytes: one * 2);
-    buffer.add(span('a'));
-    buffer.add(span('b'));
+  test('over maxBytes (the real bytes), the oldest go and are counted', () {
+    SpanBuffer buffer = SpanBuffer(maxBytes: 10);
+    buffer.add(rec('aaaa'));
+    buffer.add(rec('bbbb'));
     expect(buffer.dropped, 0);
-    buffer.add(span('c'));
+    buffer.add(rec('cccc'));
     expect(buffer.dropped, 1);
-    expect(buffer.bytes, one * 2);
-    expect(names(buffer.take(10)), <String>['b', 'c']);
+    expect(buffer.bytes, 8);
+    expect(take(buffer, 10), 'bbbb|cccc');
   });
 
-  test('a span bigger than maxBytes is dropped alone', () {
-    SpanBuffer buffer = SpanBuffer(maxBytes: 1000);
-    buffer.add(span('small'));
-    buffer.add(
-      span(
-        'big',
-        attributes: <Attribute>[Attribute.string('db.query.text', 'x' * 2000)],
-      ),
-    );
-    expect(names(buffer.take(10)), <String>['small']);
+  test('a record bigger than maxBytes is dropped alone', () {
+    SpanBuffer buffer = SpanBuffer(maxBytes: 100);
+    buffer.add(rec('small'));
+    expect(buffer.add(rec('x' * 200)), isFalse);
+    expect(take(buffer, 10), 'small');
     expect(buffer.dropped, 1);
   });
 
-  test('long texts, attributes and events count in the estimate', () {
-    int plain = SpanBuffer.estimate(span('a'));
-    Span rich = span(
-      'a',
-      attributes: <Attribute>[const Attribute.string('k', 'value')],
-    )..addEvent(const SpanEvent('exception', 1));
-    expect(SpanBuffer.estimate(rich), greaterThan(plain + 5 + 9));
-  });
-
-  test('take gives the oldest first, at most max', () {
+  test('a request holds the oldest, at most max', () {
     SpanBuffer buffer = SpanBuffer();
     for (int i = 0; i < 5; i++) {
-      buffer.add(span('s$i'));
+      buffer.add(rec('s$i'));
     }
-    expect(names(buffer.take(2)), <String>['s0', 's1']);
+    expect(take(buffer, 2), 's0|s1');
     expect(buffer.length, 3);
+    expect(take(buffer, 10), 's2|s3|s4');
+    expect(buffer.takeRequest(10, text), isNull);
   });
 
-  test('putBack puts spans in front; over the limit they go first', () {
-    SpanBuffer buffer = SpanBuffer(maxSpans: 3);
-    buffer.add(span('a'));
-    buffer.add(span('b'));
-    List<Span> batch = buffer.take(2);
-    buffer.add(span('c'));
-    buffer.add(span('d'));
-    buffer.putBack(batch);
-    expect(buffer.dropped, 1);
-    expect(names(buffer.take(10)), <String>['b', 'c', 'd']);
+  test('a request put back goes first, and goes first when full', () {
+    SpanBuffer buffer = SpanBuffer(maxSpans: 4);
+    buffer.add(rec('a'));
+    buffer.add(rec('b'));
+    Uint8List request = buffer.takeRequest(2, text)!;
+    buffer.add(rec('c'));
+    buffer.putBack(request, 2);
+    expect(buffer.length, 3);
+    expect(take(buffer, 10), 'a|b');
+    expect(buffer.lastCount, 2);
+    buffer.putBack(request, 2);
+    buffer.add(rec('d'));
+    buffer.add(rec('e'));
+    // 2 held + 3 records: over 4, the held request is the oldest
+    expect(buffer.dropped, 2);
+    expect(take(buffer, 10), 'c|d|e');
+  });
+
+  test('many records over many chunks, reused', () {
+    SpanBuffer buffer = SpanBuffer(maxSpans: 100000, maxBytes: 1 << 30);
+    String big = 'y' * 1000;
+    for (int round = 0; round < 3; round++) {
+      for (int i = 0; i < 300; i++) {
+        buffer.add(rec('$big$i'));
+      }
+      String all = take(buffer, 1000);
+      List<String> parts = all.split('|');
+      expect(parts, hasLength(300));
+      expect(parts.last, '${big}299');
+    }
+    // a record bigger than a chunk
+    buffer.add(rec('z' * 100000));
+    expect(take(buffer, 1).length, 100000);
+  });
+
+  test('discard drops all and tells how many', () {
+    SpanBuffer buffer = SpanBuffer();
+    buffer.add(rec('a'));
+    buffer.putBack(rec('b|c'), 2);
+    expect(buffer.discard(), 3);
+    expect(buffer.isEmpty, isTrue);
   });
 
   test('limits below 1 are refused', () {
