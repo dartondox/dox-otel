@@ -98,18 +98,19 @@ class OtelRequestHook {
         traceState: state,
       ).run(() => handle(req));
     }
-    String traceId =
-        parent?.traceId ?? ids.traceIdOf(ids.traceHigh, ids.traceLow);
     if (tracer.exporter.dropWhenFull()) {
       // the buffer is full: the SERVER span is dropped (and counted) now,
       // so it and its child spans build nothing; the decision goes on
       return TraceScope.unrecorded(
-        TraceContext(traceId, ids.spanId(), sampled: true),
+        parent,
+        ids,
         traceState: state,
+        traceHigh: ids.traceHigh,
+        traceLow: ids.traceLow,
       ).run(() => handle(req));
     }
     Span span = Span(
-      traceId: traceId,
+      traceId: parent?.traceId ?? ids.traceIdOf(ids.traceHigh, ids.traceLow),
       spanId: tracer.ids.spanId(),
       parentSpanId: parent?.spanId,
       name: req.method,
