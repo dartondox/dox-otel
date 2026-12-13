@@ -137,41 +137,19 @@ void main() {
   group('fuzz: withheld, or no literal or comment in any output', () {
     for (SqlDialect d in SqlDialect.values) {
       test(d.name, () {
-        int checked = 0;
-        int sent = 0;
-        for (int seed in <int>[1, 2, 3]) {
-          SqlFuzz fuzz = SqlFuzz(seed * 31 + d.index, d);
-          for (int k = 0; k < 4000; k++) {
-            String sql = fuzz.query();
-            SqlOut out = SqlOut(sql, d);
-            if (out.text != null) sent++;
-            if (out.shows('SECRET') || out.shows('7319')) {
-              fail('leak ($d, seed $seed, case $k):\n$sql\n-> ${out.text}');
-            }
-            checked++;
-          }
-        }
-        expect(checked, 12000);
-        // some texts are still sent (numbers, names, placeholders only)
-        expect(sent, greaterThan(0));
+        expect(fuzzLeaks(realCleaner, d, <int>[1, 2, 3], 4000), 0);
       });
     }
   });
 
   test('soup: the mark in any quote or comment never shows', () {
-    int checked = 0;
-    for (int seed in <int>[11, 12, 13]) {
-      SqlSoup soup = SqlSoup(seed);
-      for (int k = 0; k < 5000; k++) {
-        String sql = soup.text();
-        for (SqlDialect d in SqlDialect.values) {
-          if (SqlOut(sql, d).shows(SqlSoup.mark)) {
-            fail('leak ($d, seed $seed, case $k): $sql');
-          }
-          checked++;
-        }
-      }
+    expect(soupLeaks(realCleaner, <int>[11, 12, 13], 5000), 0);
+  });
+
+  test('the property tests catch a cleaner that accepts everything', () {
+    expect(soupLeaks(acceptAllMutant, <int>[11], 2000), greaterThan(100));
+    for (SqlDialect d in SqlDialect.values) {
+      expect(fuzzLeaks(acceptAllMutant, d, <int>[1], 1000), greaterThan(100));
     }
-    expect(checked, 60000);
   });
 }

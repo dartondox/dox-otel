@@ -4,9 +4,20 @@ import 'package:dox_otel/src/instruments/sql_text.dart';
 
 /// What a query span would send for [sql]: the clean text (or null when
 /// it is withheld), the span name and the table.
+/// a cleaner of SQL text: [SqlText.clean], or a test mutant
+typedef SqlCleaner = String? Function(String sql, SqlDialect dialect);
+
+String? realCleaner(String sql, SqlDialect dialect) =>
+    SqlText.clean(sql, dialect: dialect);
+
+/// A wrong cleaner for the tests of the tests: it accepts everything and
+/// only turns digit runs into `?`. A property test must catch it.
+String? acceptAllMutant(String sql, SqlDialect dialect) =>
+    sql.replaceAll(RegExp(r'[0-9][0-9A-Za-z_.]*'), '?');
+
 class SqlOut {
-  SqlOut(String sql, SqlDialect dialect) {
-    String? clean = SqlText.clean(sql, dialect: dialect);
+  SqlOut(String sql, SqlDialect dialect, [SqlCleaner cleaner = realCleaner]) {
+    String? clean = cleaner(sql, dialect);
     text = clean;
     if (clean == null) {
       name = SqlText.verbOf(sql) ?? 'db';
@@ -30,8 +41,8 @@ class SqlOut {
 }
 
 /// A token-grammar fuzz of SQL texts with a model of each dialect: every
-/// literal and every comment holds the mark `SECRET` (a number holds
-/// `7319`). Names and the rest never do. It makes the forms that fooled
+/// text literal and every comment holds the mark `SECRET`. A number has
+/// no mark (a number is always `?`). Names and the rest never do. It makes the forms that fooled
 /// the earlier cleaners: `--` with no space, nested comments on every
 /// dialect, `#`, `@` and `:` before a literal, backslashes, every string
 /// prefix and dollar quotes.
@@ -135,19 +146,21 @@ class SqlFuzz {
   }
 }
 
-/// Random byte soup around the mark `mark!7` inside every quote and
-/// comment form. The mark has `!`, so it is never a plain name: in any
-/// dialect it may never show.
+/// Random byte soup around the mark `mark!zz` inside every quote and
+/// comment form. The mark has `!` and no digit, so it is never a plain
+/// name and never a number: in any dialect it may never show.
 class SqlSoup {
   SqlSoup(int seed) : _r = Random(seed);
 
   final Random _r;
 
-  static const String mark = 'mark!7';
+  static const String mark = 'mark!zz';
 
   static const String _chars =
       "abcSELECT \t\n'\"`\\\$-/*#[]{}()@:;,.=<>?0123456789é\u{1F600}eEnNxXbB_";
 
+  /// (open, close) of each form; `@` and `:` come only in front of a
+  /// quote, where they are placeholder starts and not a name of the mark
   static const List<(String, String)> _forms = <(String, String)>[
     ("'", "'"),
     ('"', '"'),
@@ -165,21 +178,59 @@ class SqlSoup {
     ("N'", "'"),
     ("X'", "'"),
     (r"'\", "'"),
-    ('@', ''),
-    (':', ''),
+    ("@'", "'"),
+    (":'", "'"),
+    (r'@$$', r'$$'),
   ];
 
-  String _soup(int max) {
+  String _soup(int max, [String except = '']) {
     StringBuffer b = StringBuffer();
     int count = _r.nextInt(max);
     for (int i = 0; i < count; i++) {
-      b.write(_chars[_r.nextInt(_chars.length)]);
+      String c = _chars[_r.nextInt(_chars.length)];
+      if (except.contains(c)) continue;
+      b.write(c);
     }
     return b.toString();
   }
 
   String text() {
     (String, String) form = _forms[_r.nextInt(_forms.length)];
-    return '${_soup(12)}${form.$1}${_soup(4)}$mark${_soup(4)}${form.$2}${_soup(12)}';
+    // the closing characters stay out of the soup inside the form, so
+    // the mark is really inside it
+    String inner = '${form.$2}${form.$1}';
+    return '${_soup(12)}${form.$1}${_soup(4, inner)}$mark${_soup(4, inner)}${form.$2}${_soup(12)}';
   }
+}
+
+/// how many of [cases] soup texts per seed show the mark through [cleaner]
+int soupLeaks(SqlCleaner cleaner, List<int> seeds, int cases) {
+  int leaks = 0;
+  for (int seed in seeds) {
+    SqlSoup soup = SqlSoup(seed);
+    for (int k = 0; k < cases; k++) {
+      String sql = soup.text();
+      for (SqlDialect d in SqlDialect.values) {
+        if (SqlOut(sql, d, cleaner).shows(SqlSoup.mark)) leaks++;
+      }
+    }
+  }
+  return leaks;
+}
+
+/// how many model-fuzz texts show `SECRET` through [cleaner]
+int fuzzLeaks(
+  SqlCleaner cleaner,
+  SqlDialect dialect,
+  List<int> seeds,
+  int cases,
+) {
+  int leaks = 0;
+  for (int seed in seeds) {
+    SqlFuzz fuzz = SqlFuzz(seed * 31 + dialect.index, dialect);
+    for (int k = 0; k < cases; k++) {
+      if (SqlOut(fuzz.query(), dialect, cleaner).shows('SECRET')) leaks++;
+    }
+  }
+  return leaks;
 }
