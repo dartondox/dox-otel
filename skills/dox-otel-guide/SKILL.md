@@ -47,7 +47,8 @@ OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4318
 - Child spans (queries, cache, Redis, HTTP client, views, mail) are made only in a sampled request, job run or task run.
 - `sampleRatio` is from 0 to 1. A ratio of 0 sends nothing and adds no hook and no listener, the same as off. Then an incoming `traceparent` is not passed on. A request with a valid `traceparent` header uses the sample decision of the caller.
 - Put health check paths in `ignorePaths`.
-- `dox_otel` sends no body, no cookie, no session data and no SQL value. A list that you give to `hiddenQueryKeys` or `hiddenKeyPrefixes` replaces the default list. To add a name, give `<String>[...UrlMask.defaultHiddenKeys, 'my_key']` or `<String>[...KeyMask.defaultPrefixes, 'my_part:']`.
+- `dox_otel` sends no body, no cookie, no session data and no SQL value. A raw SQL text with a text value, a comment or another part that is not on the fixed list is not sent (`dox.db.query.text_withheld`). The SQL text of the query builder is sent. A list that you give to `hiddenQueryKeys` or `hiddenKeyPrefixes` replaces the default list. To add a name, give `<String>[...UrlMask.defaultHiddenKeys, 'my_key']` or `<String>[...KeyMask.defaultPrefixes, 'my_part:']`.
 - The text of an error is sent only when `captureExceptionMessage` is true.
+- `minExportGap` (default 100 milliseconds) is the minimum time between two export requests of one isolate.
 - Each isolate has its own buffer and exporter. A failed export never stops a request. It writes a maximum of one line each minute to stderr.
-- `dox_otel` needs `dox_http_client` 0.0.8 or later.
+- `dox_otel` needs `dox_http_client` 0.0.8 or later, and the `dox_core` version that has `DoxRequest.around`.

@@ -81,7 +81,7 @@ When `dox_otel` is off, it adds nothing to the app: no middleware, no listener, 
 | `sampleRatio` | `double` | `1` | The part of the new traces that is sampled, from 0 to 1. Refer to [Sample ratio](#sample-ratio). |
 | `ignorePaths` | `List<String>` | none | Requests to these paths, and to the paths below them, make no trace. `//` in a path is read as one `/`. |
 | `instruments` | `OtelInstruments` | all on | The sources that make spans. |
-| `captureQueryText` | `bool` | `true` | Sends the SQL text of each query as `db.query.text`. The values of a query are never sent. |
+| `captureQueryText` | `bool` | `true` | Sends the SQL text of each query as `db.query.text`, if the text is safe (refer to [What is never sent](#what-is-never-sent)). The values of a query are never sent. |
 | `hiddenQueryKeys` | `List<String>` | `UrlMask.defaultHiddenKeys` | The query fields of a URL whose values are sent as `REDACTED`. The case of the letters is ignored. |
 | `hiddenKeyPrefixes` | `List<String>` | `session:`, `rate_limit:`, `auth:throttle:` | A cache key with one of these parts is sent up to the end of the part, then `REDACTED`. |
 | `captureExceptionMessage` | `bool` | `false` | Sends the text of an error as `exception.message`. |
@@ -91,6 +91,7 @@ When `dox_otel` is off, it adds nothing to the app: no middleware, no listener, 
 | `maxQueryTextLength` | `int` | `8192` | The maximum number of characters of `db.query.text`. |
 | `exportInterval` | `Duration` | 5 seconds | The time that finished spans stay in memory before `dox_otel` sends them. It must be more than 0. |
 | `exportTimeout` | `Duration` | 10 seconds | The time limit of one export request. It must be more than 0. |
+| `minExportGap` | `Duration` | 100 milliseconds | The minimum time between the start of two export requests of one isolate. It limits the export work on the isolate that serves requests. When spans come faster, the buffer drops the oldest spans. Set it to zero for no limit. |
 | `maxBatchSpans` | `int` | `512` | The maximum number of spans in one export request. |
 | `maxQueueSpans` | `int` | `2048` | The maximum number of spans in the buffer of each isolate. |
 | `maxQueueBytes` | `int` | `4194304` (4 MiB) | The approximate maximum number of bytes of spans in the buffer of each isolate. |
@@ -131,7 +132,7 @@ A request, a job run and a task run each start a trace. The other sources make c
 | Source | Span kind | Span name | Attributes |
 | --- | --- | --- | --- |
 | Request | SERVER | `{method} {route}`, for example `GET /users/{id}` | `http.request.method`, `url.path`, `url.query`, `url.scheme`, `http.route`, `http.response.status_code`, `user_agent.original`, and `client.address` when `captureClientAddress` is true |
-| SQL query (`dox_orm`) | CLIENT | `{operation} {table}`, for example `SELECT users` | `db.system.name`, `db.namespace`, `db.operation.name`, `db.collection.name`, `db.query.text` |
+| SQL query (`dox_orm`) | CLIENT | `{operation} {table}`, for example `SELECT users` | `db.system.name`, `db.namespace`, `db.operation.name`, `db.collection.name`, `db.query.text`, or `dox.db.query.text_withheld` |
 | Cache call (`dox_cache`) | INTERNAL | `cache hit`, `cache missed`, `cache set`, `cache forget`, `cache flush` | `dox.cache.key` |
 | Redis command (`ioredis`) | CLIENT | The command name, for example `GET` | `db.system.name` (`redis`), `db.operation.name` |
 | HTTP client request (`dox_http_client`) | CLIENT | The method, for example `POST` | `http.request.method`, `server.address`, `server.port`, `url.full`, `http.response.status_code` |
@@ -146,7 +147,7 @@ Each export request also has the resource attributes `service.name`, `telemetry.
 
 More data about the spans:
 
-- **Request.** A method that is not a standard HTTP method is sent as `_OTHER`, with the real text in `http.request.method_original`. When the request has no route, the name is only the method.
+- **Request.** A method that is not a standard HTTP method is sent as `_OTHER`, with the real text in `http.request.method_original`. A request that has no route makes no span.
 - **SQL query.** `db.system.name` is `postgresql`, `mysql`, `sqlite` or `other_sql`. A query with more than one table has only the operation as its name.
 - **Job run and task run.** Each run starts a new trace with its own sample decision. The queries of the run are below it. The trace of a job is not connected to the trace of the request that dispatched the job.
 - **Scheduled task run.** The child spans of a run wait until the run ends. A run that a filter or a lock skipped sends no span. A child span that ends after its run, for example after a timeout, goes to the export immediately.
@@ -201,7 +202,7 @@ A trace goes to a different system. Thus `dox_otel` sends only the data in the t
 
 `dox_otel` changes these values before it sends them:
 
-- **Literals in raw SQL.** Each text and each number in the SQL text becomes `?`. Comments are removed. The rules of the database driver (Postgres, MySQL or SQLite) tell which quotes start a text and which quotes start a name. If the end of a part is not sure, `dox_otel` replaces all the remaining SQL text with one `?`. These parts are not sure: a backslash in a quoted text or name, and a text, a name or a comment that does not end. A `$` that is not a placeholder is also not sure, but a Postgres dollar quote is a text. On SQLite, `"..."` with only letters, digits, `_` and `$` stays, because the query builder writes names in this form. Other `"..."` on SQLite becomes `?`. The SQL text of the query builder has no literals, so `dox_otel` sends it as it is.
+- **Raw SQL.** `dox_otel` sends the SQL text only if each part of it is on a fixed list: names, the quoted names that the query builder writes, placeholders, numbers and plain operators. Each number becomes `?`. The SQL text of the query builder is on the list, so `dox_otel` sends it as it is. A raw SQL text with a text value, a comment, a backslash or another part that is not on the list is not sent. Then the span has no table, its name is the first verb (for example `SELECT`), and `dox.db.query.text_withheld` is true. On SQLite, a value in `"..."` with only letters, digits, `_` and `$` passes, because SQLite cannot tell it from a name.
 - **Secret query values in URLs.** The value of a query field in `hiddenQueryKeys` becomes `REDACTED`, in `url.query` and in `url.full`. The default list has, for example, `password`, `token`, `access_token`, `api_key`, `secret`, `code` and `signature`. A key such as `user[password]` is hidden when one of its parts is in the list.
 - **User and password in a URL.** `url.full` has no user info (`user:pass@`) and no fragment (the part after `#`).
 - **Session, rate limit and throttle keys.** A cache key with `session:`, `rate_limit:` or `auth:throttle:` is sent up to the end of that part, then `REDACTED`. Change the list with `hiddenKeyPrefixes`.
@@ -218,7 +219,7 @@ WARNING: `url.path` is the path of the request as it came, and a cache key that 
 
 A request never waits for an export. Finished spans go into a buffer in memory, and a timer sends them in batches.
 
-- **Batches.** `dox_otel` sends the buffer `exportInterval` (5 seconds) after the first span goes into an empty buffer. When the buffer has `maxBatchSpans` (512) spans, `dox_otel` sends a batch immediately. An app with no spans has no timer.
+- **Batches.** `dox_otel` sends the buffer `exportInterval` (5 seconds) after the first span goes into an empty buffer. When the buffer has `maxBatchSpans` (512) spans, `dox_otel` sends a batch immediately, but a maximum of one export request starts in each `minExportGap` (100 milliseconds). An app with no spans has no timer.
 - **Buffer limits.** The buffer of each isolate holds a maximum of `maxQueueSpans` (2048) spans and approximately `maxQueueBytes` (4 MiB). When the buffer is full, `dox_otel` drops the oldest spans and counts them.
 - **Retry.** After the statuses 408, 429, 502, 503 and 504, and after no answer, the batch goes back into the buffer. `dox_otel` sends it again after a wait. The wait starts at `exportInterval` and doubles after each failure, to a maximum of 60 seconds. A `Retry-After` header in seconds sets the minimum wait, to a maximum of 5 minutes. The minimum wait is always 100 milliseconds.
 - **Drop.** After each other status that is not 2xx, `dox_otel` drops the batch and counts its spans. `dox_otel` does not follow a redirect (3xx), because a redirect to a different host would get the headers of the export, for example an API key. It drops the batch. It does not send again the spans that the receiver rejects in a 2xx answer (`partialSuccess`).
@@ -284,7 +285,8 @@ This works with `CoreFlags.isolateGroups` on and off.
 ## Known limits
 
 - **Dependencies.** `dox_otel` depends on each package that it instruments: `dox_cache`, `dox_http_client`, `dox_inertia`, `dox_mailer`, `dox_orm`, `dox_queue`, `dox_scheduler`, `dox_view` and `ioredis`. An app that adds `dox_otel` gets all of them, also those that it does not use.
-- **Async middleware path.** With `dox_otel` on, each route runs through the async middleware path of `dox_core`. This is also true for a request that is not sampled.
+- **`dox_core` version.** `dox_otel` uses `DoxRequest.around` of `dox_core`, not a global middleware. Thus a sync request stays sync. `dox_otel` needs the `dox_core` version that has `DoxRequest.around`.
+- **Requests with no SERVER span.** A handler that never completes gives no SERVER span. A request whose body cannot be read (for example bad JSON or a body that is too large, 413) gives no span. A request that matches no route gives no span.
 - **Spans with no duration.** The cache, view, Inertia, mail and notification spans have a duration of zero. Their hooks give no time.
 - **Failed SQL query.** A failed SQL query gives no span. Its error is on the span of the request.
 - **Shutdown sequence.** A provider that stops after `OtelProvider` can make spans while it stops. Those spans are not sent.
