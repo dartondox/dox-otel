@@ -135,9 +135,15 @@ class OtlpProtobufEncoder implements OtlpBody {
         _tag(3, 0); // int_value: int64, two's complement varint
         _varint(value);
       case DoubleAttribute(:double value):
-        _tag(4, 1); // double_value: 8 bytes, little endian (NaN too)
+        _tag(4, 1); // double_value: 8 bytes, little endian
         _room(8);
-        _data.setFloat64(_n, value, Endian.little);
+        if (value.isNaN) {
+          // the bits of NaN depend on the CPU (x64 sets the sign bit):
+          // always the quiet NaN 0x7FF8000000000000, as protoc writes it
+          _data.setUint64(_n, 0x7FF8000000000000, Endian.little);
+        } else {
+          _data.setFloat64(_n, value, Endian.little);
+        }
         _n += 8;
     }
     _close(any, 1);

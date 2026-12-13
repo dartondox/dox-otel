@@ -132,4 +132,30 @@ void main() {
       expect(encoder.errorMessage(Uint8List(0)), isNull);
     });
   });
+
+  test('every NaN is the quiet NaN 0x7FF8000000000000 on every CPU', () {
+    ByteData odd = ByteData(8)..setUint64(0, 0xFFF0000000000123);
+    List<double> nans = <double>[
+      double.nan,
+      -double.nan,
+      odd.getFloat64(0),
+      0.0 / 0.0,
+    ];
+    for (double nan in nans) {
+      expect(nan.isNaN, isTrue);
+      Span s = Span(
+        traceId: trace,
+        spanId: 'eee19b7ec3c1b174',
+        name: 'x',
+        kind: SpanKind.internal,
+        startMicros: 1,
+        endMicros: 2,
+        attributes: <Attribute>[Attribute.double('n', nan)],
+      );
+      Uint8List body = encoder.encode(<Span>[s]);
+      // AnyValue.double_value = 4 (tag 0x21), then 8 little-endian bytes
+      int at = body.lastIndexOf(0x21);
+      expect(body.sublist(at + 1, at + 9), <int>[0, 0, 0, 0, 0, 0, 0xF8, 0x7F]);
+    }
+  });
 }
