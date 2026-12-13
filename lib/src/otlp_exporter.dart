@@ -11,13 +11,14 @@ import 'span.dart';
 import 'span_buffer.dart';
 
 /// Sends the finished spans of one isolate to an OTLP/HTTP receiver, in
-/// batches: a POST of JSON to [url] (`<endpoint>/v1/traces`).
+/// batches: a POST of the [encoder] body (protobuf or JSON) to [url]
+/// (`<endpoint>/v1/traces`).
 ///
 /// [add] only puts the span in the buffer: the request never waits for
 /// an export. A timer sends the buffer [interval] after the first span
-/// came into an empty buffer, and a full batch ([batchSize] spans) is
-/// sent at once. With no spans there is no timer, so an idle app gets
-/// no wakeups.
+/// came into an empty buffer, and a full batch ([batchSize] spans) or a
+/// full buffer is sent at once (after the gap). With no spans there is
+/// no timer, so an idle app gets no wakeups.
 ///
 /// Every export runs in the root zone, never in the zone of a request:
 /// it sees no trace, so the HTTP request of the export makes no span.
@@ -26,9 +27,9 @@ import 'span_buffer.dart';
 /// - 2xx: sent. Spans that the receiver rejected (`partialSuccess`) are
 ///   counted as dropped and are not sent again.
 /// - 408, 429, 502, 503, 504 and no answer: the batch goes back to the
-///   buffer (within its limits) and is sent again after a wait. The wait
-///   doubles after each failure, from [interval] to [maxBackoff], with
-///   random jitter. A `Retry-After` in seconds is the shortest wait, up
+///   buffer (kept, also when the buffer is full) and is sent again after
+///   a wait. The wait doubles after each failure, from [interval] to
+///   [maxBackoff], with random jitter. A `Retry-After` in seconds is the shortest wait, up
 ///   to 5 minutes; a `Retry-After` date is not read.
 /// - any other status, also a redirect (it is not followed): the batch
 ///   is dropped and counted.
