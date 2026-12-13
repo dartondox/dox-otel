@@ -6,6 +6,7 @@ import 'package:dox_core/router/route_data.dart';
 import 'package:dox_core/server/dox_server.dart';
 import 'package:dox_core/utils/utils.dart' show requestPath;
 
+import 'exception_event.dart';
 import 'otel_tracer.dart';
 import 'span.dart';
 import 'trace_context.dart';
@@ -98,22 +99,49 @@ class OtelRequestHook {
     FutureOr<void> result;
     try {
       result = scope.run(() => handle(req));
-    } catch (_) {
-      _end(tracer, req, span);
+    } catch (error, stackTrace) {
+      _failed(tracer, req, span, error, stackTrace);
       rethrow;
     }
     if (result is Future<void>) {
-      return result.whenComplete(() => _end(tracer, req, span));
+      return result.then(
+        (void _) => _end(tracer, req, span),
+        onError: (Object error, StackTrace stackTrace) {
+          _failed(tracer, req, span, error, stackTrace);
+          Error.throwWithStackTrace(error, stackTrace);
+        },
+      );
     }
     _end(tracer, req, span);
     return null;
   }
 
-  void _end(OtelTracer tracer, DoxRequest req, Span span) {
+  /// The handling threw: only a wrapper of `DoxRequest.around` that runs
+  /// inside this one can do that, as the handling answers its own errors.
+  /// dox_core sends the error answer after this, outside the trace: the
+  /// span gets the status of that answer and the exception event now.
+  void _failed(
+    OtelTracer tracer,
+    DoxRequest req,
+    Span span,
+    Object error,
+    StackTrace stackTrace,
+  ) {
+    HttpResponse res = req.httpRequest.response;
+    int status = DoxServer.adapter.answerStarted(res)
+        ? res.statusCode
+        : error is IHttpException
+        ? error.code
+        : 500;
+    addExceptionEvent(tracer, span, error, stackTrace);
+    _end(tracer, req, span, status: status);
+  }
+
+  void _end(OtelTracer tracer, DoxRequest req, Span span, {int? status}) {
     try {
       HttpRequest raw = req.httpRequest;
       // the status that was sent, also of an error answer
-      int status = raw.response.statusCode;
+      int sent = status ?? raw.response.statusCode;
       String method = req.method;
       Attribute? methodAttribute = _methods[method];
       RouteData route = req.route;
@@ -132,7 +160,7 @@ class OtelRequestHook {
       }
       a.add(_scheme(req) == 'https' ? _https : _http);
       if (pattern.isNotEmpty) a.add(Attribute.string('http.route', pattern));
-      a.add(Attribute.int('http.response.status_code', status));
+      a.add(Attribute.int('http.response.status_code', sent));
       if (tracer.config.captureClientAddress) {
         String ip = req.ip();
         if (ip != UNKNOWN) a.add(Attribute.string('client.address', ip));
@@ -140,10 +168,10 @@ class OtelRequestHook {
       String? agent = _one(req, 'user-agent');
       if (agent != null) a.add(Attribute.string('user_agent.original', agent));
       span.name = nameOf(route, method, methodAttribute != null);
-      if (status >= 500) {
+      if (sent >= 500) {
         span.status = SpanStatus.error;
         if (!OtelTracer.hasAttribute(span, 'error.type')) {
-          a.add(Attribute.string('error.type', '$status'));
+          a.add(Attribute.string('error.type', '$sent'));
         }
       } else if (span.status == SpanStatus.error) {
         // an error the app rendered as 4xx: not an error of a SERVER
