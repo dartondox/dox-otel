@@ -177,4 +177,19 @@ void main() {
       OtlpProtobufEncoder(serviceName: 'golden').encode(<Span>[]),
     );
   });
+
+  test('after a 5 MB span the record buffer is back at its size', () {
+    OtlpProtobufEncoder body = OtlpProtobufEncoder(serviceName: 'golden');
+    Span huge = goldenSpans().first
+      ..attributes.add(Attribute.string('big', 'x' * (5 << 20)));
+    SpanBuffer buffer = SpanBuffer(maxBytes: 16 << 20);
+    int length = body.writeRecord(huge);
+    buffer.add(body.record, length);
+    expect(body.record.length, greaterThan(5 << 20));
+    Span small = goldenSpans().first;
+    length = body.writeRecord(small);
+    buffer.add(body.record, length);
+    expect(body.record.length, 64 * 1024);
+    expect(buffer.takeRequest(10, body), body.encode(<Span>[huge, small]));
+  });
 }

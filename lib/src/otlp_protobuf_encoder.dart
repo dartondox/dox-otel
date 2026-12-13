@@ -107,10 +107,15 @@ class OtlpProtobufEncoder implements OtlpBody {
   }
 
   /// `ScopeSpans.spans = 2` of [span] alone, in the buffer of this
-  /// encoder ([record]), with no new object
+  /// encoder ([record]), with no new object. A buffer that grew for a
+  /// huge span is let go here, once the caller copied that record out.
   @override
   int writeRecord(Span span) {
     _n = 0;
+    if (_b.length > _keepSize) {
+      _b = Uint8List(64 * 1024);
+      _data = ByteData.sublistView(_b);
+    }
     _span(span);
     return _n;
   }
