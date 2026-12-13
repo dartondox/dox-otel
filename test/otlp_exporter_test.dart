@@ -18,6 +18,19 @@ Span newSpan([String name = 'work']) => Span(
   endMicros: 1765500000001000,
 );
 
+/// counts the spans it encodes
+class CountingEncoder extends OtlpEncoder {
+  CountingEncoder() : super(serviceName: 'test');
+
+  int encoded = 0;
+
+  @override
+  int writeRecord(Span span) {
+    encoded++;
+    return super.writeRecord(span);
+  }
+}
+
 /// one exporter of a test, with its own client and error lines
 class Setup {
   Setup(
@@ -26,12 +39,13 @@ class Setup {
     int batchSize = 512,
     SpanBuffer? buffer,
     List<OtelHeader> headers = const <OtelHeader>[],
+    OtlpEncoder? encoder,
   }) : client = DoxHttpClient() {
     exporter = OtlpExporter(
       url: url,
       headers: headers,
       client: client,
-      encoder: OtlpEncoder(serviceName: 'test'),
+      encoder: encoder ?? OtlpEncoder(serviceName: 'test'),
       buffer: buffer ?? SpanBuffer(),
       interval: interval,
       batchSize: batchSize,
@@ -192,21 +206,71 @@ void main() {
     await s.close();
   });
 
-  test('the drops of a full buffer are counted', () async {
+  test('a full buffer drops the new spans, counted and not encoded', () async {
+    CountingEncoder encoder = CountingEncoder();
     Setup s = Setup(
       receiver.tracesUrl,
       interval: const Duration(seconds: 30),
       buffer: SpanBuffer(maxSpans: 2),
+      encoder: encoder,
     );
     for (int i = 0; i < 5; i++) {
       s.exporter.add(newSpan('s$i'));
     }
     expect(s.exporter.dropped, 3);
+    expect(encoder.encoded, 2);
     await s.close();
     expect(receiver.spans.map((Map<String, Object?> s) => s['name']), <String>[
-      's3',
-      's4',
+      's0',
+      's1',
     ]);
+  });
+
+  test('a full buffer by bytes drops the new span before its encode', () async {
+    CountingEncoder encoder = CountingEncoder();
+    // one span fills it: the bytes are at the limit
+    int size = OtlpEncoder(serviceName: 'test').writeRecord(newSpan('s0'));
+    Setup s = Setup(
+      receiver.tracesUrl,
+      interval: const Duration(seconds: 30),
+      buffer: SpanBuffer(maxBytes: size),
+      encoder: encoder,
+    );
+    s.exporter.add(newSpan('s0'));
+    expect(s.exporter.pending, 1);
+    s.exporter.add(newSpan('s1'));
+    s.exporter.add(newSpan('s2'));
+    expect(s.exporter.dropped, 2);
+    expect(encoder.encoded, 1);
+    await s.close();
+  });
+
+  test('a buffer full by bytes sends before the interval', () async {
+    Setup s = Setup(receiver.tracesUrl, interval: const Duration(seconds: 30));
+    // 12 KB spans: 4 MiB is full at about 340, far below a batch of 512
+    for (int i = 0; i < 1000; i++) {
+      s.exporter.add(
+        newSpan('big$i')
+          ..attributes.add(Attribute.string('db.query.text', 'x' * 12000)),
+      );
+    }
+    await receiver.waitFor(1, limit: const Duration(seconds: 5));
+    expect(receiver.spans.length, greaterThan(300));
+    await s.close();
+  });
+
+  test('a buffer full by maxQueueSpans below the batch sends', () async {
+    Setup s = Setup(
+      receiver.tracesUrl,
+      interval: const Duration(seconds: 30),
+      buffer: SpanBuffer(maxSpans: 4),
+    );
+    for (int i = 0; i < 4; i++) {
+      s.exporter.add(newSpan('s$i'));
+    }
+    await receiver.waitFor(1, limit: const Duration(seconds: 5));
+    expect(receiver.spans, hasLength(4));
+    await s.close();
   });
 
   test('at most one error line per minute', () async {

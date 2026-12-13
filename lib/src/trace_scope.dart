@@ -11,6 +11,8 @@ import 'trace_context.dart';
 /// A sampled trace has its live root [span]: a listener adds child
 /// spans under it and an `exception` event to it. A trace that is not
 /// sampled has no span, only the [context] to pass on with flag `00`.
+/// A sampled trace that started with a full buffer has no span either,
+/// and passes on flag `01` ([TraceScope.unrecorded]).
 class TraceScope {
   /// the scope of the sampled, running [span]
   TraceScope.sampled(Span this.span, {this.traceState})
@@ -18,7 +20,8 @@ class TraceScope {
       _parent = null,
       _ids = null,
       _high = 0,
-      _low = 0;
+      _low = 0,
+      _sampled = true;
 
   /// The scope of a trace that is not sampled. A [parent] that is not
   /// sampled goes on unchanged. A sampled [parent] (with a ratio of 0)
@@ -36,7 +39,26 @@ class TraceScope {
   }) : span = null,
        _parent = parent,
        _high = traceHigh,
-       _low = traceLow;
+       _low = traceLow,
+       _sampled = false;
+
+  /// The scope of a sampled trace whose span is not recorded, because
+  /// the buffer of the export was full when it started: no span, no child
+  /// spans, but the [context] goes on with flag `01`, as it was decided:
+  /// the trace of the sampled [parent], or the new trace ([traceHigh],
+  /// [traceLow]), with a new span ID. As for [TraceScope.unsampled], the
+  /// text of the IDs is made only when [context] is read.
+  TraceScope.unrecorded(
+    TraceContext? parent,
+    IdGenerator this._ids, {
+    this.traceState,
+    int traceHigh = 0,
+    int traceLow = 0,
+  }) : span = null,
+       _parent = parent,
+       _high = traceHigh,
+       _low = traceLow,
+       _sampled = true;
 
   static final Object _key = Object();
 
@@ -55,12 +77,15 @@ class TraceScope {
   final int _high;
   final int _low;
 
-  /// the trace ID, the current span ID and the sample flag
-  TraceContext get context => _context ??= _unsampled();
+  /// the flag of a [context] made from [_parent] or the new trace
+  final bool _sampled;
 
-  TraceContext _unsampled() {
+  /// the trace ID, the current span ID and the sample flag
+  TraceContext get context => _context ??= _made();
+
+  TraceContext _made() {
     TraceContext? parent = _parent;
-    if (parent != null && !parent.sampled) return parent;
+    if (parent != null && !_sampled && !parent.sampled) return parent;
     IdGenerator ids = _ids!;
     String traceId;
     if (parent != null) {
@@ -70,7 +95,7 @@ class TraceScope {
     } else {
       traceId = ids.traceId();
     }
-    return TraceContext(traceId, ids.spanId(), sampled: false);
+    return TraceContext(traceId, ids.spanId(), sampled: _sampled);
   }
 
   /// runs [body] in a zone that holds this scope

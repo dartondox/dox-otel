@@ -1,6 +1,7 @@
 import 'dart:math';
 
 import 'package:dox_core/dox_core.dart';
+import 'package:dox_orm/dox_orm.dart';
 import 'package:dox_otel/dox_otel.dart';
 
 /// The routes of the request tests.
@@ -13,6 +14,7 @@ class TestRouter extends Router {
     Route.get('health', health);
     Route.get('missing', missing);
     Route.get('not-json', notJson);
+    Route.get('query', query);
   }
 
   static final Random _random = Random();
@@ -33,6 +35,12 @@ class TestRouter extends Router {
       'same': before == after,
       'isolate': Dox().isolateId,
     };
+  }
+
+  /// one query of dox_orm (the test sets up the database)
+  Future<String> query(DoxRequest req) async {
+    List<Map<String, dynamic>> rows = await QueryBuilder.table('items').get();
+    return '${rows.length}';
   }
 
   Future<String> boom(DoxRequest req) async {
@@ -59,6 +67,7 @@ AppConfig testApp(
   int totalIsolate = 1,
   bool isolateGroups = false,
   int serverPort = 0,
+  int maxQueueSpans = 2048,
 }) {
   return AppConfig(
     appKey: 'k' * 32,
@@ -79,6 +88,7 @@ AppConfig testApp(
           sampleRatio: sampleRatio,
           ignorePaths: <String>['/health'],
           exportInterval: exportInterval,
+          maxQueueSpans: maxQueueSpans,
         ),
       ),
     ],

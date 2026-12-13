@@ -172,4 +172,37 @@ void main() {
       everyElement(root['spanId']),
     );
   });
+
+  test(
+    'a task run with as many children as the buffer keeps its root',
+    () async {
+      Tracing t = await Tracing.start(null, SpanBuffer(maxSpans: 10));
+      ScheduleInstrument tasks = ScheduleInstrument(t.tracer)..start();
+      QueryInstrument queries = QueryInstrument(t.tracer)..start();
+      addTearDown(tasks.stop);
+      addTearDown(queries.stop);
+      Schedule s = Schedule();
+      Future<void> many() async {
+        for (int i = 0; i < 10; i++) {
+          await QueryBuilder.table('items').get();
+        }
+      }
+
+      ScheduledTask task = s.call('big-task', many).everyMinute();
+      Scheduler scheduler = Scheduler(
+        tasks: s.tasks,
+        store: CacheStore(MemoryDriver()),
+      );
+      await scheduler.runTask(task, DateTime.now().toUtc(), force: true);
+      List<Map<String, Object?>> spans = await t.spans();
+      // the root, and the 9 children that fit with it; the 10th child is
+      // dropped over the hold limit and counted
+      expect(t.tracer.exporter.dropped, 1);
+      expect(
+        spans.where((Map<String, Object?> x) => x['name'] == 'big-task'),
+        hasLength(1),
+      );
+      expect(spans, hasLength(10));
+    },
+  );
 }

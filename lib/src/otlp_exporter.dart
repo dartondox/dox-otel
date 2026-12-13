@@ -11,13 +11,14 @@ import 'span.dart';
 import 'span_buffer.dart';
 
 /// Sends the finished spans of one isolate to an OTLP/HTTP receiver, in
-/// batches: a POST of JSON to [url] (`<endpoint>/v1/traces`).
+/// batches: a POST of the [encoder] body (protobuf or JSON) to [url]
+/// (`<endpoint>/v1/traces`).
 ///
 /// [add] only puts the span in the buffer: the request never waits for
 /// an export. A timer sends the buffer [interval] after the first span
-/// came into an empty buffer, and a full batch ([batchSize] spans) is
-/// sent at once. With no spans there is no timer, so an idle app gets
-/// no wakeups.
+/// came into an empty buffer, and a full batch ([batchSize] spans) or a
+/// full buffer is sent at once (after the gap). With no spans there is
+/// no timer, so an idle app gets no wakeups.
 ///
 /// Every export runs in the root zone, never in the zone of a request:
 /// it sees no trace, so the HTTP request of the export makes no span.
@@ -26,9 +27,9 @@ import 'span_buffer.dart';
 /// - 2xx: sent. Spans that the receiver rejected (`partialSuccess`) are
 ///   counted as dropped and are not sent again.
 /// - 408, 429, 502, 503, 504 and no answer: the batch goes back to the
-///   buffer (within its limits) and is sent again after a wait. The wait
-///   doubles after each failure, from [interval] to [maxBackoff], with
-///   random jitter. A `Retry-After` in seconds is the shortest wait, up
+///   buffer (kept, also when the buffer is full) and is sent again after
+///   a wait. The wait doubles after each failure, from [interval] to
+///   [maxBackoff], with random jitter. A `Retry-After` in seconds is the shortest wait, up
 ///   to 5 minutes; a `Retry-After` date is not read.
 /// - any other status, also a redirect (it is not followed): the batch
 ///   is dropped and counted.
@@ -90,8 +91,8 @@ class OtlpExporter {
 
   /// The shortest time from the start of one export request to the start
   /// of the next. It caps the work of the export on the isolate that
-  /// serves requests: when spans come faster, the buffer drops the
-  /// oldest. Zero: no cap.
+  /// serves requests: when spans come faster, the full buffer drops the
+  /// new spans. Zero: no cap.
   final Duration minGap;
 
   /// [_clock] time of the start of the last export request
@@ -153,18 +154,46 @@ class OtlpExporter {
   /// true while a timer for the next send is set
   bool get hasTimer => _timer != null;
 
+  /// True when a new span would be dropped now (the buffer is full, or
+  /// after [shutdown]); then it counts it as dropped. For a span that is
+  /// not made yet: a request that starts with a full buffer.
+  bool dropWhenFull() {
+    if (_closed) {
+      _dropped++;
+      return true;
+    }
+    return buffer.dropWhenFull();
+  }
+
+  /// counts [count] spans that were dropped before they came here (eg.
+  /// over the hold limit of a task run)
+  void countDropped(int count) {
+    _dropped += count;
+  }
+
   /// Puts [span] in the buffer. It never waits and never throws.
   void add(Span span) {
     if (_closed) {
       _dropped++;
       return;
     }
-    buffer.add(span);
-    // dropped for its size: nothing to send
+    // a full buffer drops the new span, before its encode
+    if (buffer.dropWhenFull()) return;
+    // encoded now: only the bytes wait, so the span objects die young
+    try {
+      int length = encoder.writeRecord(span);
+      buffer.add(encoder.record, length);
+    } catch (error) {
+      _drop(1, 'a span could not be encoded: $error');
+      return;
+    } finally {
+      encoder.releaseRecord();
+    }
     if (buffer.isEmpty || _sending != null) return;
-    if (buffer.length >= batchSize && _backoff == Duration.zero) {
-      // a full batch goes at the end of the gap (now, without one): a
-      // timer that fires later is set again
+    if (_ready && _backoff == Duration.zero) {
+      // a full batch, or a full buffer (eg. by bytes, with big spans),
+      // goes at the end of the gap (now, without one): a timer that
+      // fires later is set again
       Duration gap = _gapLeft();
       if (_timer == null || _timerDue > _clock.elapsed + gap) _schedule(gap);
     } else {
@@ -188,8 +217,7 @@ class OtlpExporter {
     }
     int left = buffer.length;
     if (left > 0) {
-      _dropped += left;
-      buffer.take(left);
+      _dropped += buffer.discard();
       _write('$left spans were not sent at shutdown', always: true);
     }
   }
@@ -226,7 +254,7 @@ class OtlpExporter {
     try {
       while (!buffer.isEmpty) {
         if (!await _sendBatch()) break;
-        if (buffer.length < batchSize || minGap > Duration.zero) break;
+        if (!_ready || minGap > Duration.zero) break;
       }
     } finally {
       _sending = null;
@@ -234,10 +262,13 @@ class OtlpExporter {
     }
   }
 
+  /// a full batch or a full buffer waits only for the gap
+  bool get _ready => buffer.length >= batchSize || buffer.isFull;
+
   Duration _nextWait() {
     Duration wait;
     if (_backoff == Duration.zero) {
-      wait = buffer.length >= batchSize ? _gapLeft() : interval;
+      wait = _ready ? _gapLeft() : interval;
     } else {
       // jitter: half to all of the wait
       wait = _backoff * (0.5 + _random.nextDouble() / 2);
@@ -257,16 +288,16 @@ class OtlpExporter {
   /// Sends one batch. False when it went back to the buffer for a new
   /// try. Never throws.
   Future<bool> _sendBatch() async {
-    List<Span> batch = buffer.take(batchSize);
-    if (batch.isEmpty) return true;
-    _lastSend = _clock.elapsed;
-    Uint8List body;
+    Uint8List? body;
     try {
-      body = encoder.encode(batch);
+      body = buffer.takeRequest(batchSize, encoder);
     } catch (error) {
-      _drop(batch.length, 'a batch could not be encoded: $error');
+      _drop(buffer.discard(), 'a batch could not be made: $error');
       return true;
     }
+    if (body == null) return true;
+    int count = buffer.lastCount;
+    _lastSend = _clock.elapsed;
     DoxHttpClientResponse res;
     try {
       res = await client.send(
@@ -280,15 +311,15 @@ class OtlpExporter {
         followRedirects: false,
       );
     } catch (error) {
-      _retry(batch, null, 'export to $url failed: $error');
+      _retry(body, count, null, 'export to $url failed: $error');
       return false;
     }
     int status = res.statusCode;
     if (status >= 200 && status < 300) {
       _backoff = Duration.zero;
       _retryAfter = Duration.zero;
-      int rejected = _rejected(res, encoder).clamp(0, batch.length);
-      exported += batch.length - rejected;
+      int rejected = _rejected(res, encoder).clamp(0, count);
+      exported += count - rejected;
       if (rejected > 0) {
         _drop(rejected, 'the receiver rejected $rejected spans');
       }
@@ -296,14 +327,15 @@ class OtlpExporter {
     }
     if (_retryable.contains(status)) {
       _retry(
-        batch,
+        body,
+        count,
         res.header('retry-after'),
         'export to $url got $status${_why(res)}',
       );
       return false;
     }
     _drop(
-      batch.length,
+      count,
       'export to $url got $status${_why(res)}; the batch is dropped',
     );
     return true;
@@ -314,14 +346,15 @@ class OtlpExporter {
     _write(why);
   }
 
-  /// [batch] goes back for a new try; after [shutdown] there is none
-  void _retry(List<Span> batch, String? retryAfter, String why) {
+  /// the request [body] of [count] spans goes back for a new try; after
+  /// [shutdown] there is none
+  void _retry(Uint8List body, int count, String? retryAfter, String why) {
     if (_closed) {
-      _dropped += batch.length;
+      _dropped += count;
       _write('$why; shutdown, the batch is dropped', always: true);
       return;
     }
-    buffer.putBack(batch);
+    buffer.putBack(body, count);
     _failed(retryAfter);
     _write('$why; it is tried again');
   }

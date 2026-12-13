@@ -388,17 +388,17 @@ class OtelConfig {
 
   /// The shortest time between the starts of two export requests of one
   /// isolate. It caps the export work on the isolate that serves
-  /// requests; when spans come faster, the buffer drops the oldest and
-  /// counts them. Default: 100 ms. Zero: no cap.
+  /// requests; when spans come faster, the full buffer drops the new
+  /// spans and counts them. Default: 100 ms. Zero: no cap.
   final Duration minExportGap;
 
   /// the most spans in one export request
   final int maxBatchSpans;
 
-  /// the most spans that wait in each isolate; then the oldest go
+  /// the most spans that wait in each isolate; then new spans are dropped
   final int maxQueueSpans;
 
-  /// about the most bytes of spans that wait in each isolate
+  /// the most bytes of encoded spans that wait in each isolate
   final int maxQueueBytes;
 
   static String _appName() => Env.get<String?>('APP_NAME') ?? 'unknown_service';
