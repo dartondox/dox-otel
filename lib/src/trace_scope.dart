@@ -11,6 +11,8 @@ import 'trace_context.dart';
 /// A sampled trace has its live root [span]: a listener adds child
 /// spans under it and an `exception` event to it. A trace that is not
 /// sampled has no span, only the [context] to pass on with flag `00`.
+/// A sampled trace that started with a full buffer has no span either,
+/// and passes on flag `01` ([TraceScope.unrecorded]).
 class TraceScope {
   /// the scope of the sampled, running [span]
   TraceScope.sampled(Span this.span, {this.traceState})
@@ -37,6 +39,16 @@ class TraceScope {
        _parent = parent,
        _high = traceHigh,
        _low = traceLow;
+
+  /// The scope of a sampled trace whose span is not recorded, because
+  /// the buffer of the export was full when it started: no span, no child
+  /// spans, but the [context] goes on with flag `01`, as it was decided.
+  TraceScope.unrecorded(TraceContext this._context, {this.traceState})
+    : span = null,
+      _parent = null,
+      _ids = null,
+      _high = 0,
+      _low = 0;
 
   static final Object _key = Object();
 

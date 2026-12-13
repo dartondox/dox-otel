@@ -59,6 +59,7 @@ AppConfig testApp(
   int totalIsolate = 1,
   bool isolateGroups = false,
   int serverPort = 0,
+  int maxQueueSpans = 2048,
 }) {
   return AppConfig(
     appKey: 'k' * 32,
@@ -79,6 +80,7 @@ AppConfig testApp(
           sampleRatio: sampleRatio,
           ignorePaths: <String>['/health'],
           exportInterval: exportInterval,
+          maxQueueSpans: maxQueueSpans,
         ),
       ),
     ],

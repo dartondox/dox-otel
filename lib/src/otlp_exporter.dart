@@ -90,8 +90,8 @@ class OtlpExporter {
 
   /// The shortest time from the start of one export request to the start
   /// of the next. It caps the work of the export on the isolate that
-  /// serves requests: when spans come faster, the buffer drops the
-  /// oldest. Zero: no cap.
+  /// serves requests: when spans come faster, the full buffer drops the
+  /// new spans. Zero: no cap.
   final Duration minGap;
 
   /// [_clock] time of the start of the last export request
@@ -153,12 +153,25 @@ class OtlpExporter {
   /// true while a timer for the next send is set
   bool get hasTimer => _timer != null;
 
+  /// True when a new span would be dropped now (the buffer is full, or
+  /// after [shutdown]); then it counts it as dropped. For a span that is
+  /// not made yet: a request that starts with a full buffer.
+  bool dropWhenFull() {
+    if (_closed) {
+      _dropped++;
+      return true;
+    }
+    return buffer.dropWhenFull();
+  }
+
   /// Puts [span] in the buffer. It never waits and never throws.
   void add(Span span) {
     if (_closed) {
       _dropped++;
       return;
     }
+    // a full buffer drops the new span, before its encode
+    if (buffer.dropWhenFull()) return;
     // encoded now: only the bytes wait, so the span objects die young
     try {
       int length = encoder.writeRecord(span);
@@ -167,7 +180,6 @@ class OtlpExporter {
       _drop(1, 'a span could not be encoded: $error');
       return;
     }
-    // dropped for its size: nothing to send
     if (buffer.isEmpty || _sending != null) return;
     if (buffer.length >= batchSize && _backoff == Duration.zero) {
       // a full batch goes at the end of the gap (now, without one): a

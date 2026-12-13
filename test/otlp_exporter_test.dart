@@ -19,6 +19,19 @@ Span newSpan([String name = 'work']) => Span(
 );
 
 /// one exporter of a test, with its own client and error lines
+/// counts the spans it encodes
+class CountingEncoder extends OtlpEncoder {
+  CountingEncoder() : super(serviceName: 'test');
+
+  int encoded = 0;
+
+  @override
+  int writeRecord(Span span) {
+    encoded++;
+    return super.writeRecord(span);
+  }
+}
+
 class Setup {
   Setup(
     Uri url, {
@@ -26,12 +39,13 @@ class Setup {
     int batchSize = 512,
     SpanBuffer? buffer,
     List<OtelHeader> headers = const <OtelHeader>[],
+    OtlpEncoder? encoder,
   }) : client = DoxHttpClient() {
     exporter = OtlpExporter(
       url: url,
       headers: headers,
       client: client,
-      encoder: OtlpEncoder(serviceName: 'test'),
+      encoder: encoder ?? OtlpEncoder(serviceName: 'test'),
       buffer: buffer ?? SpanBuffer(),
       interval: interval,
       batchSize: batchSize,
@@ -192,21 +206,43 @@ void main() {
     await s.close();
   });
 
-  test('the drops of a full buffer are counted', () async {
+  test('a full buffer drops the new spans, counted and not encoded', () async {
+    CountingEncoder encoder = CountingEncoder();
     Setup s = Setup(
       receiver.tracesUrl,
       interval: const Duration(seconds: 30),
       buffer: SpanBuffer(maxSpans: 2),
+      encoder: encoder,
     );
     for (int i = 0; i < 5; i++) {
       s.exporter.add(newSpan('s$i'));
     }
     expect(s.exporter.dropped, 3);
+    expect(encoder.encoded, 2);
     await s.close();
     expect(receiver.spans.map((Map<String, Object?> s) => s['name']), <String>[
-      's3',
-      's4',
+      's0',
+      's1',
     ]);
+  });
+
+  test('a full buffer by bytes drops the new span before its encode', () async {
+    CountingEncoder encoder = CountingEncoder();
+    // one span fills it: the bytes are at the limit
+    int size = OtlpEncoder(serviceName: 'test').writeRecord(newSpan('s0'));
+    Setup s = Setup(
+      receiver.tracesUrl,
+      interval: const Duration(seconds: 30),
+      buffer: SpanBuffer(maxBytes: size),
+      encoder: encoder,
+    );
+    s.exporter.add(newSpan('s0'));
+    expect(s.exporter.pending, 1);
+    s.exporter.add(newSpan('s1'));
+    s.exporter.add(newSpan('s2'));
+    expect(s.exporter.dropped, 2);
+    expect(encoder.encoded, 1);
+    await s.close();
   });
 
   test('at most one error line per minute', () async {

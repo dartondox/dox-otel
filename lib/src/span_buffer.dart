@@ -12,9 +12,11 @@ import 'span.dart';
 /// garbage of its own.
 ///
 /// It holds at most [maxSpans] spans and [maxBytes] bytes (the real
-/// encoded bytes). When a new span makes it go over, the oldest spans go
-/// and [dropped] counts them. A batch that failed and waits for a new try
-/// ([putBack]) is the oldest: it goes first.
+/// encoded bytes). When it is full, the NEW span is dropped and [dropped]
+/// counts it, as the OpenTelemetry batch span processor does: call
+/// [dropWhenFull] before the encode, so a dropped span costs no encode. A
+/// batch that failed and waits for a new try ([putBack]) is kept; it can
+/// put the buffer over its limits by one batch until it goes.
 class SpanBuffer implements SpanRecords {
   SpanBuffer({this.maxSpans = 2048, this.maxBytes = 4 * 1024 * 1024}) {
     if (maxSpans < 1 || maxBytes < 1) {
@@ -64,16 +66,25 @@ class SpanBuffer implements SpanRecords {
   /// the bytes of the spans that wait
   int get bytes => _bytes + (_held?.length ?? 0);
 
+  /// True when the buffer is full: then the new span is dropped and
+  /// counted. Call it before the encode. The bytes check is "already at
+  /// the limit"; a span that fits by this check but not by its encoded
+  /// size is dropped by [add].
+  bool dropWhenFull() {
+    if (length < maxSpans && bytes < maxBytes) return false;
+    dropped++;
+    return true;
+  }
+
   /// Copies the encoded span [record] (its first [length] bytes, all by
-  /// default) in. False when it alone is bigger than [maxBytes]: then it
-  /// is dropped and counted.
+  /// default) in. False when it does not fit: then it is dropped and
+  /// counted.
   bool add(Uint8List record, [int? length]) {
     int size = length ?? record.length;
-    if (size > maxBytes) {
+    if (this.length >= maxSpans || bytes + size > maxBytes) {
       dropped++;
       return false;
     }
-    _makeRoom(size);
     _Chunk chunk = _chunkFor(size);
     int at = chunk.used;
     chunk.bytes.setRange(at, at + size, record);
@@ -86,23 +97,6 @@ class SpanBuffer implements SpanRecords {
     _count++;
     _bytes += size;
     return true;
-  }
-
-  /// drops the oldest (the waiting request first) until [size] more
-  /// bytes and one more span fit
-  void _makeRoom(int size) {
-    while (length >= maxSpans || bytes + size > maxBytes) {
-      Uint8List? held = _held;
-      if (held != null) {
-        dropped += _heldCount;
-        _held = null;
-        _heldCount = 0;
-        continue;
-      }
-      if (_count == 0) return;
-      _removeOldest();
-      dropped++;
-    }
   }
 
   _Chunk _chunkFor(int size) {
@@ -163,11 +157,11 @@ class SpanBuffer implements SpanRecords {
   }
 
   /// Puts the [request] of [count] spans back, as the oldest, for a new
-  /// try. It goes first when the buffer is over its limits.
+  /// try. It is kept also when the buffer is full; new spans are dropped
+  /// until it goes.
   void putBack(Uint8List request, int count) {
     _held = request;
     _heldCount = count;
-    _makeRoom(0);
   }
 
   /// drops all that waits; gives how many spans that was

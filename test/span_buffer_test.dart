@@ -52,28 +52,38 @@ String take(SpanBuffer b, int max) {
 }
 
 void main() {
-  test('over maxSpans, the oldest spans go and are counted', () {
+  test('over maxSpans, the new spans are dropped and counted', () {
     SpanBuffer buffer = SpanBuffer(maxSpans: 3);
     for (int i = 0; i < 5; i++) {
       buffer.add(rec('s$i'));
     }
     expect(buffer.length, 3);
     expect(buffer.dropped, 2);
-    expect(take(buffer, 10), 's2|s3|s4');
+    expect(buffer.dropWhenFull(), isTrue);
+    expect(buffer.dropped, 3);
+    expect(take(buffer, 10), 's0|s1|s2');
     expect(buffer.lastCount, 3);
     expect(buffer.isEmpty, isTrue);
     expect(buffer.bytes, 0);
+    expect(buffer.dropWhenFull(), isFalse);
+    expect(buffer.dropped, 3);
   });
 
-  test('over maxBytes (the real bytes), the oldest go and are counted', () {
+  test('over maxBytes (the real bytes), the new span is dropped', () {
     SpanBuffer buffer = SpanBuffer(maxBytes: 10);
     buffer.add(rec('aaaa'));
     buffer.add(rec('bbbb'));
     expect(buffer.dropped, 0);
-    buffer.add(rec('cccc'));
+    // under the limit by the check before the encode, over by its size
+    expect(buffer.dropWhenFull(), isFalse);
+    expect(buffer.add(rec('cccc')), isFalse);
     expect(buffer.dropped, 1);
     expect(buffer.bytes, 8);
-    expect(take(buffer, 10), 'bbbb|cccc');
+    buffer.add(rec('dd'));
+    // at the limit: dropped before the encode
+    expect(buffer.dropWhenFull(), isTrue);
+    expect(buffer.dropped, 2);
+    expect(take(buffer, 10), 'aaaa|bbbb|dd');
   });
 
   test('a record bigger than maxBytes is dropped alone', () {
@@ -95,7 +105,7 @@ void main() {
     expect(buffer.takeRequest(10, text), isNull);
   });
 
-  test('a request put back goes first, and goes first when full', () {
+  test('a request put back goes first and is kept when full', () {
     SpanBuffer buffer = SpanBuffer(maxSpans: 4);
     buffer.add(rec('a'));
     buffer.add(rec('b'));
@@ -105,12 +115,18 @@ void main() {
     expect(buffer.length, 3);
     expect(take(buffer, 10), 'a|b');
     expect(buffer.lastCount, 2);
-    buffer.putBack(request, 2);
     buffer.add(rec('d'));
     buffer.add(rec('e'));
-    // 2 held + 3 records: over 4, the held request is the oldest
+    buffer.add(rec('f'));
+    // the room filled while the request was out: it is kept, over by 2
+    buffer.putBack(request, 2);
+    expect(buffer.length, 6);
+    expect(buffer.dropped, 0);
+    expect(buffer.dropWhenFull(), isTrue);
+    expect(buffer.add(rec('g')), isFalse);
     expect(buffer.dropped, 2);
-    expect(take(buffer, 10), 'c|d|e');
+    expect(take(buffer, 10), 'a|b');
+    expect(take(buffer, 10), 'c|d|e|f');
   });
 
   test('many records over many chunks, reused', () {
