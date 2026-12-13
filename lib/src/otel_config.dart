@@ -49,6 +49,16 @@ class OtelInstruments {
   final bool mail;
 }
 
+/// The wire format of the OTLP/HTTP export.
+enum OtlpProtocol {
+  /// `http/protobuf`: binary protobuf, `application/x-protobuf` (the
+  /// default, as the OpenTelemetry SDKs have it)
+  httpProtobuf,
+
+  /// `http/json`: JSON, `application/json`
+  httpJson,
+}
+
 /// The settings of dox_otel.
 /// ```
 /// OtelConfig(
@@ -64,6 +74,7 @@ class OtelConfig {
     this.endpoint = 'http://localhost:4318',
     String? tracesEndpoint,
     this.headers = const <OtelHeader>[],
+    this.protocol = OtlpProtocol.httpProtobuf,
     String? serviceName,
     this.sampleRatio = 1,
     this.parentBased = true,
@@ -128,6 +139,9 @@ class OtelConfig {
   ///   A key of the second wins.
   /// - `OTEL_SERVICE_NAME`: the `service.name`. Default: `APP_NAME`.
   /// - `OTEL_SAMPLE_RATIO`: from 0 to 1.
+  /// - `OTEL_EXPORTER_OTLP_TRACES_PROTOCOL`, then
+  ///   `OTEL_EXPORTER_OTLP_PROTOCOL`: `http/protobuf` (default) or
+  ///   `http/json`.
   /// - `OTEL_SDK_DISABLED`: `true` (any case) turns dox_otel off, whatever
   ///   `OTEL_ENABLED` says.
   /// - `OTEL_TRACES_SAMPLER` and `OTEL_TRACES_SAMPLER_ARG`: the standard
@@ -179,6 +193,11 @@ class OtelConfig {
         parseHeaders(read.raw('OTEL_EXPORTER_OTLP_TRACES_HEADERS') ?? ''),
       ),
       serviceName: read.raw('OTEL_SERVICE_NAME'),
+      protocol: protocolFrom(
+        read.raw('OTEL_EXPORTER_OTLP_TRACES_PROTOCOL') ??
+            read.raw('OTEL_EXPORTER_OTLP_PROTOCOL'),
+        warn,
+      ),
       sampleRatio: sampler.$1,
       parentBased: sampler.$2,
       ignorePaths: ignorePaths,
@@ -198,6 +217,25 @@ class OtelConfig {
       maxQueueSpans: maxQueueSpans,
       maxQueueBytes: maxQueueBytes,
     );
+  }
+
+  /// The protocol of `OTEL_EXPORTER_OTLP_TRACES_PROTOCOL` (or, when it is
+  /// not set, `OTEL_EXPORTER_OTLP_PROTOCOL`): `http/protobuf` or
+  /// `http/json`. `grpc` (not supported) or another value gets one
+  /// warning and the default.
+  static OtlpProtocol protocolFrom(String? value, [StringSink? warnings]) {
+    switch (value) {
+      case null:
+      case 'http/protobuf':
+        return OtlpProtocol.httpProtobuf;
+      case 'http/json':
+        return OtlpProtocol.httpJson;
+    }
+    _warn(
+      warnings ?? stderr,
+      'OTLP protocol $value is not supported; http/protobuf',
+    );
+    return OtlpProtocol.httpProtobuf;
   }
 
   /// `OTEL_SDK_DISABLED`: only `true` (any case) is true; another value
@@ -284,6 +322,9 @@ class OtelConfig {
   /// where the spans go: [endpoint] with `/v1/traces`, or the
   /// `tracesEndpoint` as it is
   final Uri tracesUrl;
+
+  /// the wire format of the export; `http/protobuf` by default
+  final OtlpProtocol protocol;
 
   /// headers of each export request, eg. an API key
   final List<OtelHeader> headers;

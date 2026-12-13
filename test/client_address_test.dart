@@ -19,6 +19,7 @@ void main() {
           OtelProvider(
             OtelConfig(
               enabled: true,
+              protocol: OtlpProtocol.httpJson,
               endpoint: '${receiver.endpoint}',
               exportInterval: const Duration(milliseconds: 20),
               captureClientAddress: true,

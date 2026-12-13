@@ -17,6 +17,7 @@ import 'otel_config.dart';
 import 'otel_request_hook.dart';
 import 'otel_tracer.dart';
 import 'otlp_encoder.dart';
+import 'otlp_protobuf_encoder.dart';
 import 'otlp_exporter.dart';
 import 'sampler.dart';
 import 'span_buffer.dart';
@@ -92,7 +93,9 @@ class OtelProvider extends DoxProvider implements TracerSource {
         url: config.tracesUrl,
         headers: config.headers,
         client: DoxHttpClient(timeout: config.exportTimeout),
-        encoder: OtlpEncoder(serviceName: config.serviceName),
+        encoder: config.protocol == OtlpProtocol.httpJson
+            ? OtlpEncoder(serviceName: config.serviceName)
+            : OtlpProtobufEncoder(serviceName: config.serviceName),
         buffer: SpanBuffer(
           maxSpans: config.maxQueueSpans,
           maxBytes: config.maxQueueBytes,

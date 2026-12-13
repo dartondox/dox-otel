@@ -72,6 +72,8 @@ AppConfig testApp(
       OtelProvider(
         OtelConfig(
           enabled: true,
+          // the test receiver reads JSON
+          protocol: OtlpProtocol.httpJson,
           endpoint: '$endpoint',
           serviceName: 'otel-test',
           sampleRatio: sampleRatio,
