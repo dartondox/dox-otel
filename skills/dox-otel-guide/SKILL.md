@@ -39,13 +39,13 @@ OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4318
 ## Rules
 
 - `enabled` is false by default. When it is off, `dox_otel` adds nothing.
-- `OtelConfig.fromEnv()` reads `OTEL_ENABLED`, `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`, `OTEL_EXPORTER_OTLP_HEADERS`, `OTEL_EXPORTER_OTLP_TRACES_HEADERS`, `OTEL_SERVICE_NAME` and `OTEL_SAMPLE_RATIO`.
+- `OtelConfig.fromEnv()` reads `OTEL_ENABLED`, `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`, `OTEL_EXPORTER_OTLP_HEADERS`, `OTEL_EXPORTER_OTLP_TRACES_HEADERS`, `OTEL_SERVICE_NAME`, `OTEL_SAMPLE_RATIO`, `OTEL_SDK_DISABLED`, `OTEL_TRACES_SAMPLER` and `OTEL_TRACES_SAMPLER_ARG`. `OTEL_SDK_DISABLED=true` always turns `dox_otel` off. `OTEL_TRACES_SAMPLER` has priority over `OTEL_SAMPLE_RATIO`.
 - `fromEnv()` has a parameter for each field that has no `.env` key, with the same default as the `OtelConfig()` constructor.
 - `endpoint` is the base URL: `dox_otel` adds `/v1/traces`. `tracesEndpoint` is the full URL, used as it is.
 - Headers are a list of `OtelHeader(name, value)`, not a map.
 - Do not write your own hooks for the instrumented packages. The provider connects all instruments. Turn one off with `OtelInstruments`, for example `OtelInstruments(redis: false)`.
 - Child spans (queries, cache, Redis, HTTP client, views, mail) are made only in a sampled request, job run or task run.
-- `sampleRatio` is from 0 to 1. A ratio of 0 sends nothing and adds no hook and no listener, the same as off. Then an incoming `traceparent` is not passed on. A request with a valid `traceparent` header uses the sample decision of the caller.
+- `sampleRatio` is from 0 to 1. A ratio of 0 sends nothing and adds no hook and no listener, the same as off. Then an incoming `traceparent` is not passed on. A request with a valid `traceparent` header uses the sample decision of the caller. The decision for a new trace comes from its trace ID (the last 56 bits), as in OpenTelemetry probability sampling.
 - Put health check paths in `ignorePaths`.
 - `dox_otel` sends no body, no cookie, no session data and no SQL value. Only `SELECT`, `INSERT`, `UPDATE`, `DELETE` and `WITH` statements send text, and only when each part is on the fixed list. Else `dox.db.query.text_withheld` is true. The SQL text of the query builder is sent, with each number as `?`. A list that you give to `hiddenQueryKeys` or `hiddenKeyPrefixes` replaces the default list. To add a name, give `<String>[...UrlMask.defaultHiddenKeys, 'my_key']` or `<String>[...KeyMask.defaultPrefixes, 'my_part:']`.
 - The text of an error is sent only when `captureExceptionMessage` is true.

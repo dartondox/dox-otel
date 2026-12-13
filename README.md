@@ -58,6 +58,20 @@ The provider starts `dox_otel` in each isolate of the web server. It also starts
 | `OTEL_EXPORTER_OTLP_TRACES_HEADERS` | none | More headers, in the same form. A header of this key has priority over a header of `OTEL_EXPORTER_OTLP_HEADERS` with the same name. |
 | `OTEL_SERVICE_NAME` | `APP_NAME`, then `unknown_service` | The `service.name` of the spans. |
 | `OTEL_SAMPLE_RATIO` | `1` | The part of the new traces that is sampled, from 0 to 1. |
+| `OTEL_SDK_DISABLED` | `false` | `true` (in any letter case) turns `dox_otel` off. It has priority over `OTEL_ENABLED`. Other values are false, and a value that is not `false` writes a warning. |
+| `OTEL_TRACES_SAMPLER` | not set | A standard sampler name. Refer to the table below. When it is set, it has priority over `OTEL_SAMPLE_RATIO`. |
+| `OTEL_TRACES_SAMPLER_ARG` | `1.0` | The ratio of `traceidratio` and `parentbased_traceidratio`, from 0 to 1. A value that is not valid writes a warning, and `dox_otel` uses `1.0`. |
+
+| `OTEL_TRACES_SAMPLER` | `sampleRatio` | A caller decides |
+| --- | --- | --- |
+| `always_on` | 1 | no |
+| `always_off` | 0 | no |
+| `traceidratio` | `OTEL_TRACES_SAMPLER_ARG` | no |
+| `parentbased_always_on` | 1 | yes |
+| `parentbased_always_off` | 0 | yes |
+| `parentbased_traceidratio` | `OTEL_TRACES_SAMPLER_ARG` | yes |
+
+Another name, for example `jaeger_remote` or `xray`, writes one warning line, and `dox_otel` uses `OTEL_SAMPLE_RATIO` with a caller that decides. A ratio of 0 sets up nothing (refer to [Sample ratio](#sample-ratio)). Thus `parentbased_always_off` drops also a trace whose caller is sampled. This is different from the OpenTelemetry SDKs.
 
 `OtelConfig.fromEnv()` also has a parameter for each field that has no `.env` key, for example `ignorePaths`, `instruments` and `exportInterval`. Each parameter has the same default as in the `OtelConfig()` constructor.
 
@@ -79,6 +93,7 @@ When `dox_otel` is off, it adds nothing to the app: no middleware, no listener, 
 | `headers` | `List<OtelHeader>` | none | The headers of each export request, for example an API key. |
 | `serviceName` | `String?` | `APP_NAME`, then `unknown_service` | The `service.name` of the spans. |
 | `sampleRatio` | `double` | `1` | The part of the new traces that is sampled, from 0 to 1. Refer to [Sample ratio](#sample-ratio). |
+| `parentBased` | `bool` | `true` | A request with a valid `traceparent` header uses the decision of the caller. If it is false, the trace ID gives the decision also for that request. |
 | `ignorePaths` | `List<String>` | none | Requests to these paths, and to the paths below them, make no trace. `//` in a path is read as one `/`. |
 | `instruments` | `OtelInstruments` | all on | The sources that make spans. |
 | `captureQueryText` | `bool` | `true` | Sends the SQL text of each query as `db.query.text`, if the text is safe (refer to [What is never sent](#what-is-never-sent)). The values of a query are never sent. |
@@ -179,7 +194,8 @@ A `traceparent` header that the app sets on a call stays as it is. Outside a tra
 `sampleRatio` sets the part of the new traces that `dox_otel` samples. A sampled trace is a trace whose spans are made and sent.
 
 - With a ratio of 1, each new trace is sampled. With a ratio of 0.1, approximately 1 of 10 new traces is sampled.
-- A request with a valid `traceparent` header uses the decision of the caller. If the caller is sampled, the request is sampled. If the caller is not sampled, the request is not sampled. Thus a trace through many services is complete or absent.
+- The trace ID gives the decision, as the probability sampling of OpenTelemetry does. The last 56 bits of the trace ID are the randomness R. The threshold is T = (1 - ratio) × 2^56. The trace is sampled when R is equal to or more than T. Thus a different service with the same ratio makes the same decision for the same trace ID.
+- A request with a valid `traceparent` header uses the decision of the caller. If the caller is sampled, the request is sampled. If the caller is not sampled, the request is not sampled. Thus a trace through many services is complete or absent. With `parentBased` false (`always_on` or `traceidratio`), the trace ID of the caller gives the decision instead.
 - A ratio of 0 sends nothing, also when the caller is sampled. With a ratio of 0, `dox_otel` adds no hook and no listener, the same as when it is off. Thus a request does not pass an incoming `traceparent` on to its outgoing calls.
 - A request to a path in `ignorePaths` makes no trace and gets no zone. The code in that request makes no spans.
 
