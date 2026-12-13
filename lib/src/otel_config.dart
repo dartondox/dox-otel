@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:dox_core/dox_core.dart';
 
 import 'key_mask.dart';
@@ -64,6 +66,7 @@ class OtelConfig {
     this.headers = const <OtelHeader>[],
     String? serviceName,
     this.sampleRatio = 1,
+    this.parentBased = true,
     this.ignorePaths = const <String>[],
     this.instruments = const OtelInstruments(),
     this.captureQueryText = true,
@@ -125,10 +128,19 @@ class OtelConfig {
   ///   A key of the second wins.
   /// - `OTEL_SERVICE_NAME`: the `service.name`. Default: `APP_NAME`.
   /// - `OTEL_SAMPLE_RATIO`: from 0 to 1.
+  /// - `OTEL_SDK_DISABLED`: `true` (any case) turns dox_otel off, whatever
+  ///   `OTEL_ENABLED` says.
+  /// - `OTEL_TRACES_SAMPLER` and `OTEL_TRACES_SAMPLER_ARG`: the standard
+  ///   samplers (see [samplerFrom]). When `OTEL_TRACES_SAMPLER` is set,
+  ///   it wins over `OTEL_SAMPLE_RATIO`.
   ///
-  /// Every other setting comes from the arguments, with the defaults of
-  /// the constructor.
+  /// A value that is not valid is ignored, with one line on [warnings]
+  /// (stderr by default). [env] reads the keys: the environment, then
+  /// `.env`. Every other setting comes from the arguments, with the
+  /// defaults of the constructor.
   factory OtelConfig.fromEnv({
+    EnvReader? env,
+    StringSink? warnings,
     List<String> ignorePaths = const <String>[],
     OtelInstruments instruments = const OtelInstruments(),
     bool captureQueryText = true,
@@ -146,19 +158,29 @@ class OtelConfig {
     int maxQueueSpans = 2048,
     int maxQueueBytes = 4 * 1024 * 1024,
   }) {
+    EnvReader read = env ?? EnvReader();
+    StringSink warn = warnings ?? stderr;
+    bool enabled = read.boolean('OTEL_ENABLED') ?? false;
+    if (_sdkDisabled(read, warn)) enabled = false;
+    double ownRatio = read.decimal('OTEL_SAMPLE_RATIO') ?? 1.0;
+    (double, bool) sampler = samplerFrom(
+      read.raw('OTEL_TRACES_SAMPLER'),
+      read.raw('OTEL_TRACES_SAMPLER_ARG'),
+      fallbackRatio: ownRatio,
+      warnings: warn,
+    );
     return OtelConfig(
-      enabled: Env.get<bool>('OTEL_ENABLED', false),
-      endpoint: Env.get<String>(
-        'OTEL_EXPORTER_OTLP_ENDPOINT',
-        'http://localhost:4318',
-      ),
-      tracesEndpoint: Env.get<String?>('OTEL_EXPORTER_OTLP_TRACES_ENDPOINT'),
+      enabled: enabled,
+      endpoint:
+          read.raw('OTEL_EXPORTER_OTLP_ENDPOINT') ?? 'http://localhost:4318',
+      tracesEndpoint: read.raw('OTEL_EXPORTER_OTLP_TRACES_ENDPOINT'),
       headers: mergeHeaders(
-        parseHeaders(Env.get<String>('OTEL_EXPORTER_OTLP_HEADERS')),
-        parseHeaders(Env.get<String>('OTEL_EXPORTER_OTLP_TRACES_HEADERS')),
+        parseHeaders(read.raw('OTEL_EXPORTER_OTLP_HEADERS') ?? ''),
+        parseHeaders(read.raw('OTEL_EXPORTER_OTLP_TRACES_HEADERS') ?? ''),
       ),
-      serviceName: Env.get<String?>('OTEL_SERVICE_NAME'),
-      sampleRatio: Env.get<double>('OTEL_SAMPLE_RATIO', 1.0),
+      serviceName: read.raw('OTEL_SERVICE_NAME'),
+      sampleRatio: sampler.$1,
+      parentBased: sampler.$2,
       ignorePaths: ignorePaths,
       instruments: instruments,
       captureQueryText: captureQueryText,
@@ -176,6 +198,80 @@ class OtelConfig {
       maxQueueSpans: maxQueueSpans,
       maxQueueBytes: maxQueueBytes,
     );
+  }
+
+  /// `OTEL_SDK_DISABLED`: only `true` (any case) is true; another value
+  /// that is not `false` gets a warning (the SDK environment spec)
+  static bool _sdkDisabled(EnvReader read, StringSink warn) {
+    String? value = read.raw('OTEL_SDK_DISABLED');
+    if (value == null) return false;
+    String lower = value.toLowerCase();
+    if (lower == 'true') return true;
+    if (lower != 'false') {
+      _warn(warn, 'OTEL_SDK_DISABLED=$value is not true or false; false');
+    }
+    return false;
+  }
+
+  /// The (ratio, parentBased) of a standard sampler name [name] and its
+  /// argument [arg] (`OTEL_TRACES_SAMPLER`, `OTEL_TRACES_SAMPLER_ARG`):
+  /// - `always_on`: ratio 1, the parent is not read.
+  /// - `always_off`: ratio 0 (dox_otel then sets up nothing).
+  /// - `traceidratio`: ratio [arg], the parent is not read.
+  /// - `parentbased_always_on`: ratio 1, a parent decides.
+  /// - `parentbased_always_off`: ratio 0 (dox_otel then sets up nothing,
+  ///   also for a sampled parent).
+  /// - `parentbased_traceidratio`: ratio [arg], a parent decides.
+  ///
+  /// [arg] is a number from 0 to 1; unset is 1.0, and a bad value gets a
+  /// warning and 1.0. No [name] gives [fallbackRatio] with a parent that
+  /// decides. Another name (eg. `jaeger_remote`, `xray`) gets a warning
+  /// and the same.
+  static (double, bool) samplerFrom(
+    String? name,
+    String? arg, {
+    double fallbackRatio = 1.0,
+    StringSink? warnings,
+  }) {
+    StringSink warn = warnings ?? stderr;
+    if (name == null) return (fallbackRatio, true);
+    double ratio() {
+      if (arg == null) return 1.0;
+      double? value = double.tryParse(arg);
+      if (value == null || !(value >= 0 && value <= 1)) {
+        _warn(
+          warn,
+          'OTEL_TRACES_SAMPLER_ARG=$arg is not a number from 0 to 1; 1.0',
+        );
+        return 1.0;
+      }
+      return value;
+    }
+
+    switch (name.toLowerCase()) {
+      case 'always_on':
+        return (1.0, false);
+      case 'always_off':
+        return (0.0, false);
+      case 'traceidratio':
+        return (ratio(), false);
+      case 'parentbased_always_on':
+        return (1.0, true);
+      case 'parentbased_always_off':
+        return (0.0, true);
+      case 'parentbased_traceidratio':
+        return (ratio(), true);
+    }
+    _warn(warn, 'OTEL_TRACES_SAMPLER=$name is not supported; the default');
+    return (fallbackRatio, true);
+  }
+
+  static void _warn(StringSink warn, String line) {
+    try {
+      warn.writeln('[dox_otel] $line');
+    } catch (_) {
+      // stderr closed
+    }
   }
 
   /// Off by default. When it is off, dox_otel adds nothing to the app:
@@ -199,6 +295,11 @@ class OtelConfig {
   /// that is sampled. A trace with a sampled `traceparent` parent is
   /// sampled too, but a ratio of 0 samples nothing at all.
   final double sampleRatio;
+
+  /// True (the default): a request with a valid `traceparent` keeps the
+  /// sample decision of the caller. False (`always_on`, `traceidratio`):
+  /// the ratio decides from the trace ID, also under a caller.
+  final bool parentBased;
 
   /// Requests to these paths (and the paths under them) make no trace,
   /// eg. a health check.
