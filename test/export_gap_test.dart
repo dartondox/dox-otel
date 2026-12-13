@@ -86,4 +86,12 @@ void main() {
     e.client.close();
     await receiver.close();
   });
+
+  test('the default gap is 100 ms', () {
+    expect(OtelConfig().minExportGap, const Duration(milliseconds: 100));
+    expect(
+      OtelConfig.fromEnv().minExportGap,
+      const Duration(milliseconds: 100),
+    );
+  });
 }
