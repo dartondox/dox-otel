@@ -18,7 +18,6 @@ Span newSpan([String name = 'work']) => Span(
   endMicros: 1765500000001000,
 );
 
-/// one exporter of a test, with its own client and error lines
 /// counts the spans it encodes
 class CountingEncoder extends OtlpEncoder {
   CountingEncoder() : super(serviceName: 'test');
@@ -32,6 +31,7 @@ class CountingEncoder extends OtlpEncoder {
   }
 }
 
+/// one exporter of a test, with its own client and error lines
 class Setup {
   Setup(
     Uri url, {
@@ -242,6 +242,34 @@ void main() {
     s.exporter.add(newSpan('s2'));
     expect(s.exporter.dropped, 2);
     expect(encoder.encoded, 1);
+    await s.close();
+  });
+
+  test('a buffer full by bytes sends before the interval', () async {
+    Setup s = Setup(receiver.tracesUrl, interval: const Duration(seconds: 30));
+    // 12 KB spans: 4 MiB is full at about 340, far below a batch of 512
+    for (int i = 0; i < 1000; i++) {
+      s.exporter.add(
+        newSpan('big$i')
+          ..attributes.add(Attribute.string('db.query.text', 'x' * 12000)),
+      );
+    }
+    await receiver.waitFor(1, limit: const Duration(seconds: 5));
+    expect(receiver.spans.length, greaterThan(300));
+    await s.close();
+  });
+
+  test('a buffer full by maxQueueSpans below the batch sends', () async {
+    Setup s = Setup(
+      receiver.tracesUrl,
+      interval: const Duration(seconds: 30),
+      buffer: SpanBuffer(maxSpans: 4),
+    );
+    for (int i = 0; i < 4; i++) {
+      s.exporter.add(newSpan('s$i'));
+    }
+    await receiver.waitFor(1, limit: const Duration(seconds: 5));
+    expect(receiver.spans, hasLength(4));
     await s.close();
   });
 

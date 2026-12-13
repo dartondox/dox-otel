@@ -54,6 +54,14 @@ class SpanBuffer implements SpanRecords {
   /// the spans that were dropped because the buffer was full
   int dropped = 0;
 
+  /// a span did not fit by its bytes since the last [takeRequest]
+  bool _noRoom = false;
+
+  /// True when the buffer is full: by spans, by bytes, or since a span
+  /// did not fit by its bytes. The export sends then, as for a full
+  /// batch.
+  bool get isFull => length >= maxSpans || bytes >= maxBytes || _noRoom;
+
   /// the spans of the last [takeRequest]
   int lastCount = 0;
 
@@ -83,6 +91,8 @@ class SpanBuffer implements SpanRecords {
     int size = length ?? record.length;
     if (this.length >= maxSpans || bytes + size > maxBytes) {
       dropped++;
+      // a span bigger than the whole buffer says nothing about the room
+      if (size <= maxBytes) _noRoom = true;
       return false;
     }
     _Chunk chunk = _chunkFor(size);
@@ -139,6 +149,7 @@ class SpanBuffer implements SpanRecords {
   /// when there is none. [lastCount] says how many spans it has. The
   /// spans leave the buffer.
   Uint8List? takeRequest(int max, OtlpBody body) {
+    _noRoom = false;
     Uint8List? held = _held;
     if (held != null) {
       lastCount = _heldCount;
@@ -166,6 +177,7 @@ class SpanBuffer implements SpanRecords {
 
   /// drops all that waits; gives how many spans that was
   int discard() {
+    _noRoom = false;
     int left = length;
     _held = null;
     _heldCount = 0;

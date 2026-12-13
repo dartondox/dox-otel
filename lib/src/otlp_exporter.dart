@@ -181,9 +181,10 @@ class OtlpExporter {
       return;
     }
     if (buffer.isEmpty || _sending != null) return;
-    if (buffer.length >= batchSize && _backoff == Duration.zero) {
-      // a full batch goes at the end of the gap (now, without one): a
-      // timer that fires later is set again
+    if (_ready && _backoff == Duration.zero) {
+      // a full batch, or a full buffer (eg. by bytes, with big spans),
+      // goes at the end of the gap (now, without one): a timer that
+      // fires later is set again
       Duration gap = _gapLeft();
       if (_timer == null || _timerDue > _clock.elapsed + gap) _schedule(gap);
     } else {
@@ -244,7 +245,7 @@ class OtlpExporter {
     try {
       while (!buffer.isEmpty) {
         if (!await _sendBatch()) break;
-        if (buffer.length < batchSize || minGap > Duration.zero) break;
+        if (!_ready || minGap > Duration.zero) break;
       }
     } finally {
       _sending = null;
@@ -252,10 +253,13 @@ class OtlpExporter {
     }
   }
 
+  /// a full batch or a full buffer waits only for the gap
+  bool get _ready => buffer.length >= batchSize || buffer.isFull;
+
   Duration _nextWait() {
     Duration wait;
     if (_backoff == Duration.zero) {
-      wait = buffer.length >= batchSize ? _gapLeft() : interval;
+      wait = _ready ? _gapLeft() : interval;
     } else {
       // jitter: half to all of the wait
       wait = _backoff * (0.5 + _random.nextDouble() / 2);
