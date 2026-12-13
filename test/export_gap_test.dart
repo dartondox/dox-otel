@@ -6,6 +6,18 @@ import 'support/receiver.dart';
 
 void main() {
   test('minGap spaces the export requests; the spans still go', () async {
+    // the time each send starts, from the header hook of dox_http_client,
+    // which runs when the exporter calls the client: the arrival time at
+    // the receiver also holds the time of the request, which a loaded
+    // machine stretches
+    Stopwatch clock = Stopwatch()..start();
+    List<Duration> starts = <Duration>[];
+    DoxHttpClient.requestHeaders =
+        (String method, Uri url, Map<String, String>? headers) {
+          starts.add(clock.elapsed);
+          return null;
+        };
+    addTearDown(() => DoxHttpClient.requestHeaders = null);
     Receiver receiver = await Receiver.start();
     IdGenerator ids = IdGenerator();
     OtlpExporter e = OtlpExporter(
@@ -33,14 +45,14 @@ void main() {
     await Future<void>.delayed(const Duration(milliseconds: 300));
     expect(receiver.requests.length, lessThanOrEqualTo(2));
     await receiver.waitFor(4);
+    expect(starts, hasLength(4));
     for (int i = 1; i < 4; i++) {
-      Duration gap = receiver.requests[i].at.difference(
-        receiver.requests[i - 1].at,
+      // at least the gap; a few ms less only for the encode of a batch,
+      // which comes between the gap clock and the client call
+      expect(
+        starts[i] - starts[i - 1],
+        greaterThanOrEqualTo(const Duration(milliseconds: 190)),
       );
-      // the sends start 200 ms apart; the arrival times move with the
-      // time of each request on a loaded machine (with no gap they are
-      // a few ms apart)
-      expect(gap, greaterThanOrEqualTo(const Duration(milliseconds: 100)));
     }
     await e.shutdown();
     e.client.close();
