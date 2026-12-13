@@ -55,9 +55,8 @@ class OtelRequestHook {
   static const Attribute _https = Attribute.string('url.scheme', 'https');
 
   /// the span name of each route, for the method it was made for
-  static final Expando<(String, String)> _names = Expando<(String, String)>(
-    'dox_otel span name',
-  );
+  static final Expando<(String, String, String)> _names =
+      Expando<(String, String, String)>('dox_otel span name');
 
   /// For `DoxRequest.around`. The cheapest path comes first: a new trace
   /// that is not sampled needs only the header lookup and the sample
@@ -140,7 +139,7 @@ class OtelRequestHook {
       }
       String? agent = _one(req, 'user-agent');
       if (agent != null) a.add(Attribute.string('user_agent.original', agent));
-      span.name = _nameOf(route, method, methodAttribute != null);
+      span.name = nameOf(route, method, methodAttribute != null);
       if (status >= 500) {
         span.status = SpanStatus.error;
         if (!OtelTracer.hasAttribute(span, 'error.type')) {
@@ -166,12 +165,16 @@ class OtelRequestHook {
   }
 
   /// `{method} {route}`, made once per route and method
-  static String _nameOf(RouteData route, String method, bool known) {
-    (String, String)? kept = _names[route];
-    if (kept != null && kept.$1 == method) return kept.$2;
+  static String nameOf(RouteData route, String method, bool known) {
+    (String, String, String)? kept = _names[route];
+    // the path of a route can change: the name is used only for the
+    // same path object
+    if (kept != null && kept.$1 == method && identical(kept.$2, route.path)) {
+      return kept.$3;
+    }
     String head = known ? method : 'HTTP';
     String name = route.path.isEmpty ? head : '$head ${route.path}';
-    if (known) _names[route] = (method, name);
+    if (known) _names[route] = (method, route.path, name);
     return name;
   }
 
