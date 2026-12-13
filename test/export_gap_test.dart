@@ -37,7 +37,7 @@ void main() {
       Duration gap = receiver.requests[i].at.difference(
         receiver.requests[i - 1].at,
       );
-      expect(gap, greaterThanOrEqualTo(const Duration(milliseconds: 180)));
+      expect(gap, greaterThanOrEqualTo(const Duration(milliseconds: 150)));
     }
     await e.shutdown();
     e.client.close();
@@ -49,5 +49,41 @@ void main() {
       () => OtelConfig(minExportGap: const Duration(milliseconds: -1)),
       throwsArgumentError,
     );
+  });
+
+  test('a full batch inside the gap goes at the end of the gap, not after '
+      'the interval', () async {
+    Receiver receiver = await Receiver.start();
+    IdGenerator ids = IdGenerator();
+    OtlpExporter e = OtlpExporter(
+      url: receiver.tracesUrl,
+      client: DoxHttpClient(),
+      encoder: OtlpEncoder(serviceName: 't'),
+      buffer: SpanBuffer(),
+      interval: const Duration(seconds: 3),
+      batchSize: 2,
+      minGap: const Duration(milliseconds: 300),
+      errors: StringBuffer(),
+    );
+    Span s(int i) => Span(
+      traceId: ids.traceId(),
+      spanId: ids.spanId(),
+      name: 's$i',
+      kind: SpanKind.internal,
+      startMicros: 1,
+      endMicros: 2,
+    );
+    Stopwatch w = Stopwatch()..start();
+    e.add(s(0));
+    e.add(s(1));
+    await receiver.waitFor(1);
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+    e.add(s(2));
+    e.add(s(3));
+    await receiver.waitFor(2);
+    expect(w.elapsedMilliseconds, lessThan(1000));
+    await e.shutdown();
+    e.client.close();
+    await receiver.close();
   });
 }

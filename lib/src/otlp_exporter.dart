@@ -119,8 +119,8 @@ class OtlpExporter {
 
   Timer? _timer;
 
-  /// true while [_timer] is a send with no wait
-  bool _soon = false;
+  /// [_clock] time when [_timer] fires
+  Duration _timerDue = Duration.zero;
 
   /// the send that runs now, or null
   Future<void>? _sending;
@@ -164,12 +164,10 @@ class OtlpExporter {
     // dropped for its size: nothing to send
     if (buffer.isEmpty || _sending != null) return;
     if (buffer.length >= batchSize && _backoff == Duration.zero) {
+      // a full batch goes at the end of the gap (now, without one): a
+      // timer that fires later is set again
       Duration gap = _gapLeft();
-      if (gap > Duration.zero) {
-        _timer ??= _newTimer(gap);
-      } else if (!_soon) {
-        _schedule(Duration.zero);
-      }
+      if (_timer == null || _timerDue > _clock.elapsed + gap) _schedule(gap);
     } else {
       _timer ??= _newTimer(_nextWait());
     }
@@ -211,13 +209,12 @@ class OtlpExporter {
   }
 
   Timer _newTimer(Duration wait) {
-    _soon = wait == Duration.zero;
+    _timerDue = _clock.elapsed + wait;
     return Zone.root.createTimer(wait, _onTimer);
   }
 
   void _onTimer() {
     _timer = null;
-    _soon = false;
     // with spans, the loop waits before it ends, so [_sending] is set
     // before its `finally` clears it
     if (_closed || _sending != null || buffer.isEmpty) return;
