@@ -94,6 +94,9 @@ class QueryInstrument extends Instrument {
   /// the most texts kept per dialect
   static const int _maxShapes = 512;
 
+  /// how many texts are kept for [dialect], for tests
+  int keptShapes(SqlDialect dialect) => _shapes[dialect.index].length;
+
   /// the longest text that is kept (eg. not a huge `whereIn`)
   static const int _maxCachedLength = 2048;
 

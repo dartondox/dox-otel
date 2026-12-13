@@ -136,4 +136,26 @@ void main() {
     expect(names.where((Object? n) => n == 'SELECT items'), hasLength(604));
     expect('$spans', isNot(contains('SELECT 599')));
   });
+
+  test('only safe texts of at most 2 KB are kept in the shape cache', () async {
+    Tracing t = await Tracing.start();
+    QueryInstrument instrument = QueryInstrument(t.tracer)..start();
+    addTearDown(instrument.stop);
+    String long =
+        'SELECT id FROM items WHERE ${List<String>.generate(300, (int i) => 'id = $i').join(' OR ')}';
+    expect(long.length, greaterThan(2048));
+    await t.inTrace(() async {
+      DBDriver db = SqlQueryBuilder().getDBDriver();
+      await SqlQueryBuilder().queryOn(
+        db,
+        "SELECT * FROM items WHERE 'x' = 'x'",
+      );
+      await SqlQueryBuilder().queryOn(db, long);
+    });
+    expect(instrument.keptShapes(SqlDialect.sqlite), 0);
+    await t.inTrace(() => QueryBuilder.table('items').get());
+    expect(instrument.keptShapes(SqlDialect.sqlite), 1);
+    List<Map<String, Object?>> spans = await t.spans();
+    expect(attributesOf(spans[1])['db.query.text'], contains('id = ?'));
+  });
 }
