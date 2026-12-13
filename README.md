@@ -202,7 +202,11 @@ A trace goes to a different system. Thus `dox_otel` sends only the data in the t
 
 `dox_otel` changes these values before it sends them:
 
-- **Raw SQL.** `dox_otel` sends the SQL text only if each part of it is on a fixed list: names, the quoted names that the query builder writes, placeholders, numbers and plain operators. Each number becomes `?`. The SQL text of the query builder is on the list, so `dox_otel` sends it as it is. A raw SQL text with a text value, a comment, a backslash or another part that is not on the list is not sent. Then the span has no table, its name is the first verb (for example `SELECT`), and `dox.db.query.text_withheld` is true. On SQLite, a value in `"..."` with only letters, digits, `_` and `$` passes, because SQLite cannot tell it from a name.
+- **SQL text.** `dox_otel` sends the SQL text only for a `SELECT`, `INSERT`, `UPDATE`, `DELETE` or `WITH` statement, and only if each part of the text is on a fixed list: names, the quoted names that the query builder writes, placeholders, numbers and plain operators. Each number becomes `?`. Thus the SQL text of the query builder is sent, with each number replaced by `?`.
+  - Each other text is not sent. Then the span has no table and `dox.db.query.text_withheld` is true. The name of the span is the first verb (for example `SELECT` or `SET`). If the first word is not a known verb, the name is the database system (for example `postgresql`).
+  - These query builder forms are not sent: JSON path columns (`meta->a`), `whereJsonContains`, `whereYear`, `whereMonth` and `whereDay` on SQLite, names that start with a digit or that contain a space or `-`, and each raw part with a literal.
+  - Statements that are not on the list, for example `SET`, `CREATE TABLE` and `ALTER TABLE` of a migration, are not sent.
+  - On SQLite, a value in `"..."` with only letters, digits, `_` and `$` passes, because SQLite cannot tell it from a name.
 - **Secret query values in URLs.** The value of a query field in `hiddenQueryKeys` becomes `REDACTED`, in `url.query` and in `url.full`. The default list has, for example, `password`, `token`, `access_token`, `api_key`, `secret`, `code` and `signature`. A key such as `user[password]` is hidden when one of its parts is in the list.
 - **User and password in a URL.** `url.full` has no user info (`user:pass@`) and no fragment (the part after `#`).
 - **Session, rate limit and throttle keys.** A cache key with `session:`, `rate_limit:` or `auth:throttle:` is sent up to the end of that part, then `REDACTED`. Change the list with `hiddenKeyPrefixes`.
@@ -218,6 +222,8 @@ WARNING: `url.path` is the path of the request as it came, and a cache key that 
 ## Export
 
 A request never waits for an export. Finished spans go into a buffer in memory, and a timer sends them in batches.
+
+The export is the main cost of `dox_otel` when it is on. The export runs on the isolate that serves the requests. For a busy app, set `sampleRatio` lower: it is the control for this cost.
 
 - **Batches.** `dox_otel` sends the buffer `exportInterval` (5 seconds) after the first span goes into an empty buffer. When the buffer has `maxBatchSpans` (512) spans, `dox_otel` sends a batch immediately, but a maximum of one export request starts in each `minExportGap` (100 milliseconds). An app with no spans has no timer.
 - **Buffer limits.** The buffer of each isolate holds a maximum of `maxQueueSpans` (2048) spans and approximately `maxQueueBytes` (4 MiB). When the buffer is full, `dox_otel` drops the oldest spans and counts them.
@@ -286,10 +292,11 @@ This works with `CoreFlags.isolateGroups` on and off.
 
 - **Dependencies.** `dox_otel` depends on each package that it instruments: `dox_cache`, `dox_http_client`, `dox_inertia`, `dox_mailer`, `dox_orm`, `dox_queue`, `dox_scheduler`, `dox_view` and `ioredis`. An app that adds `dox_otel` gets all of them, also those that it does not use.
 - **`dox_core` version.** `dox_otel` uses `DoxRequest.around` of `dox_core`, not a global middleware. Thus a sync request stays sync. `dox_otel` needs the `dox_core` version that has `DoxRequest.around`.
-- **Requests with no SERVER span.** A handler that never completes gives no SERVER span. A request whose body cannot be read (for example bad JSON or a body that is too large, 413) gives no span. A request that matches no route gives no span.
+- **Requests with no SERVER span.** A handler that never completes gives no SERVER span. A request whose body cannot be read (for example bad JSON or a body that is too large, 413) gives no span. A request that matches no route gives no span. A request to a mounted raw handler (for example Socket.IO) gives no span.
 - **Spans with no duration.** The cache, view, Inertia, mail and notification spans have a duration of zero. Their hooks give no time.
 - **Failed SQL query.** A failed SQL query gives no span. Its error is on the span of the request.
 - **Shutdown sequence.** A provider that stops after `OtelProvider` can make spans while it stops. Those spans are not sent.
+- **Memory.** At idle, `dox_otel` adds approximately 1.5 MiB. Finished spans wait in the buffer until the export. At a very high span rate (more than 100,000 spans each second in the test), the Dart VM increases its new space from 8 MB to its maximum of 32 MB for each isolate group. This increase has that fixed limit. It is not a leak.
 - **`dox_http_client` version.** `dox_otel` needs `dox_http_client` 0.0.8 or later. That is the first version with `DoxHttpClient.requestHeaders`.
 
 ## License
