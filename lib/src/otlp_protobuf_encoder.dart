@@ -123,7 +123,7 @@ class OtlpProtobufEncoder implements OtlpBody {
   /// the oneof, always written)
   void _keyValue(int field, Attribute a) {
     int kv = _open(field, 1);
-    _string(1, a.key);
+    _key(a.key);
     int any = _open(2, 1);
     switch (a) {
       case StringAttribute(:String value):
@@ -144,6 +144,29 @@ class OtlpProtobufEncoder implements OtlpBody {
     _close(kv, 1);
   }
 
+  /// the bytes of `key = 1` of each attribute key seen last: an app
+  /// writes the same few keys again and again
+  final Map<String, Uint8List> _keys = <String, Uint8List>{};
+
+  static const int _maxKeys = 512;
+
+  /// `KeyValue.key = 1`, from [_keys] when it was written before
+  void _key(String key) {
+    if (key.isEmpty) return;
+    Uint8List? bytes = _keys[key];
+    if (bytes == null) {
+      int start = _n;
+      _string(1, key);
+      bytes = Uint8List.fromList(Uint8List.sublistView(_b, start, _n));
+      if (_keys.length >= _maxKeys) _keys.clear();
+      _keys[key] = bytes;
+      return;
+    }
+    _room(bytes.length);
+    _b.setRange(_n, _n + bytes.length, bytes);
+    _n += bytes.length;
+  }
+
   // ---- wire ----
 
   void _room(int count) {
@@ -157,7 +180,11 @@ class OtlpProtobufEncoder implements OtlpBody {
     _data = ByteData.sublistView(bigger);
   }
 
-  void _tag(int field, int wire) => _varint(field << 3 | wire);
+  /// every tag here is below 128: one byte
+  void _tag(int field, int wire) {
+    _room(1);
+    _b[_n++] = field << 3 | wire;
+  }
 
   /// an unsigned varint of the 64 bits of [value] (a negative int64 takes
   /// 10 bytes)
