@@ -2,7 +2,7 @@
 
 First version.
 
-- New: `OtelProvider` and `OtelConfig`. `dox_otel` changes the events of a Dox app into OpenTelemetry traces. It sends them with OTLP over HTTP, as JSON. It sends traces only: no logs and no metrics.
+- New: `OtelProvider` and `OtelConfig`. `dox_otel` changes the events of a Dox app into OpenTelemetry traces. It sends them with OTLP over HTTP, as binary protobuf (`http/protobuf`, the default) or as JSON (`http/json`). `OtelConfig.protocol`, `OTEL_EXPORTER_OTLP_TRACES_PROTOCOL` and `OTEL_EXPORTER_OTLP_PROTOCOL` set the format. It sends traces only: no logs and no metrics.
 - New: `dox_otel` is off by default. When it is off, it adds no middleware, no listener, no zone and no timer.
 - New: `OtelConfig.fromEnv()` reads `OTEL_ENABLED`, `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`, `OTEL_EXPORTER_OTLP_HEADERS`, `OTEL_EXPORTER_OTLP_TRACES_HEADERS`, `OTEL_SERVICE_NAME` and `OTEL_SAMPLE_RATIO`, and the standard keys `OTEL_SDK_DISABLED`, `OTEL_TRACES_SAMPLER` and `OTEL_TRACES_SAMPLER_ARG`. A standard key has priority over the key of `dox_otel`. It has a parameter for each other field.
 - New: a SERVER span for each request, with the HTTP server attributes. `client.address` is sent only when `captureClientAddress` is true.

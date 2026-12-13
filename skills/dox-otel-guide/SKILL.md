@@ -5,7 +5,7 @@ description: Use when you add or set up dox_otel, the OpenTelemetry traces of a 
 
 # Dox otel
 
-`dox_otel` changes the events of a Dox app into OpenTelemetry traces: requests, SQL queries, cache calls, Redis commands, HTTP client requests, jobs, scheduled tasks, view renders, emails and notifications. It sends them with OTLP over HTTP, as JSON. It sends traces only.
+`dox_otel` changes the events of a Dox app into OpenTelemetry traces: requests, SQL queries, cache calls, Redis commands, HTTP client requests, jobs, scheduled tasks, view renders, emails and notifications. It sends them with OTLP over HTTP, as binary protobuf by default (`OtelConfig.protocol`, `OTEL_EXPORTER_OTLP_PROTOCOL`), or as JSON with `OtlpProtocol.httpJson`. It sends traces only.
 
 ## Set up
 

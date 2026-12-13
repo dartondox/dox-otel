@@ -1,8 +1,8 @@
 # dox_otel
 
-OpenTelemetry traces for [Dox](https://dartondox.dev) apps. `dox_otel` changes the events of a Dox app into the spans of OpenTelemetry traces. The events are requests, SQL queries, cache calls, Redis commands, outgoing HTTP requests, jobs, scheduled tasks, page renders and emails. `dox_otel` sends the spans with OTLP over HTTP, as JSON.
+OpenTelemetry traces for [Dox](https://dartondox.dev) apps. `dox_otel` changes the events of a Dox app into the spans of OpenTelemetry traces. The events are requests, SQL queries, cache calls, Redis commands, outgoing HTTP requests, jobs, scheduled tasks, page renders and emails. `dox_otel` sends the spans with OTLP over HTTP, as binary protobuf (`http/protobuf`, the default) or as JSON (`http/json`).
 
-One exporter sends to each receiver that accepts OTLP over HTTP with JSON: an OpenTelemetry Collector, Grafana, Sentry or Datadog.
+One exporter sends to each receiver that accepts OTLP over HTTP: an OpenTelemetry Collector, Grafana, Sentry or Datadog.
 
 This version sends traces only. It sends no logs and no metrics.
 
@@ -56,6 +56,8 @@ The provider starts `dox_otel` in each isolate of the web server. It also starts
 | `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` | not set | The full URL for the traces. `dox_otel` uses it as it is. It has priority over the base URL. |
 | `OTEL_EXPORTER_OTLP_HEADERS` | none | The headers of each export request: `key1=value1,key2=value2`. A value can contain `=` and spaces. Percent-encoded text is decoded. |
 | `OTEL_EXPORTER_OTLP_TRACES_HEADERS` | none | More headers, in the same form. A header of this key has priority over a header of `OTEL_EXPORTER_OTLP_HEADERS` with the same name. |
+| `OTEL_EXPORTER_OTLP_PROTOCOL` | `http/protobuf` | The wire format: `http/protobuf` or `http/json`. `grpc` and other values write a warning, and `dox_otel` uses `http/protobuf`. |
+| `OTEL_EXPORTER_OTLP_TRACES_PROTOCOL` | not set | The wire format for the traces. It has priority over `OTEL_EXPORTER_OTLP_PROTOCOL`. |
 | `OTEL_SERVICE_NAME` | `APP_NAME`, then `unknown_service` | The `service.name` of the spans. |
 | `OTEL_SAMPLE_RATIO` | `1` | The part of the new traces that is sampled, from 0 to 1. |
 | `OTEL_SDK_DISABLED` | `false` | `true` (in any letter case) turns `dox_otel` off. It has priority over `OTEL_ENABLED`. Other values are false, and a value that is not `false` writes a warning. |
@@ -91,6 +93,7 @@ When `dox_otel` is off, it adds nothing to the app: no middleware, no listener, 
 | `endpoint` | `String` | `http://localhost:4318` | The base URL of the receiver. The spans go to `<endpoint>/v1/traces`. |
 | `tracesEndpoint` | `String?` | `null` | The full URL for the traces, used as it is. It has priority over `endpoint`. |
 | `headers` | `List<OtelHeader>` | none | The headers of each export request, for example an API key. |
+| `protocol` | `OtlpProtocol` | `httpProtobuf` | The wire format of the export: `OtlpProtocol.httpProtobuf` (`application/x-protobuf`) or `OtlpProtocol.httpJson` (`application/json`). |
 | `serviceName` | `String?` | `APP_NAME`, then `unknown_service` | The `service.name` of the spans. |
 | `sampleRatio` | `double` | `1` | The part of the new traces that is sampled, from 0 to 1. Refer to [Sample ratio](#sample-ratio). |
 | `parentBased` | `bool` | `true` | A request with a valid `traceparent` header uses the decision of the caller. If it is false, the trace ID gives the decision also for that request. |
@@ -271,7 +274,7 @@ OTEL_EXPORTER_OTLP_TRACES_ENDPOINT=https://o<orgId>.ingest.sentry.io/api/<projec
 OTEL_EXPORTER_OTLP_TRACES_HEADERS=x-sentry-auth=sentry sentry_key=<public-key>
 ```
 
-- **Not verified:** the Sentry documentation does not say if this endpoint accepts a JSON body. `dox_otel` sends JSON only. Do a test with your project before you use it.
+- `dox_otel` sends protobuf by default, the format of the Sentry documentation. Do a test with your project before you use it.
 - Sentry drops span events. Thus the `exception` event does not show in Sentry. The ERROR status and the `error.type` attribute of the span stay.
 
 ## Send to Datadog
@@ -285,9 +288,9 @@ OTEL_ENABLED=true
 OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4318
 ```
 
-- **Not verified:** the Datadog documentation does not say if the OTLP receiver of the Agent accepts a JSON body.
+- `dox_otel` sends protobuf by default. Use it with the Agent.
 
-**Direct, with no Agent.** The Datadog documentation describes an intake for traces with the path `/v1/traces`, the header `dd-api-key` and the JSON encoding.
+**Direct, with no Agent.** The Datadog documentation describes an intake for traces with the path `/v1/traces`, the header `dd-api-key`, and the `http/protobuf` and `http/json` encodings.
 
 ```bash
 OTEL_ENABLED=true
