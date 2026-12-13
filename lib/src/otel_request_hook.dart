@@ -7,6 +7,7 @@ import 'package:dox_core/server/dox_server.dart';
 import 'package:dox_core/utils/utils.dart' show requestPath;
 
 import 'exception_event.dart';
+import 'id_generator.dart';
 import 'otel_tracer.dart';
 import 'span.dart';
 import 'trace_context.dart';
@@ -71,24 +72,34 @@ class OtelRequestHook {
       return handle(req);
     }
     List<String>? header = req.httpHeaders['traceparent'];
-    if (header == null && !tracer.sampler.sample(null)) {
-      return TraceScope.unsampled(null, tracer.ids).run(() => handle(req));
-    }
     TraceContext? parent = header != null && header.length == 1
         ? TraceContext.parse(header.first)
         : null;
+    IdGenerator ids = tracer.ids;
+    if (parent == null) {
+      // a new trace: its random bytes first, the decision from them; no
+      // text of the ID unless it is sampled
+      ids.nextTrace();
+      if (!tracer.sampler.sampleNew(ids.traceRandomness)) {
+        return TraceScope.unsampled(
+          null,
+          ids,
+          traceHigh: ids.traceHigh,
+          traceLow: ids.traceLow,
+        ).run(() => handle(req));
+      }
+    }
     // the tracestate of a caller whose traceparent is not valid is not read
     String? state = parent == null ? null : _joined(req, 'tracestate');
-    // no header: sampled above; else the parent decides
-    if (header != null && !tracer.sampler.sample(parent)) {
+    if (parent != null && !tracer.sampler.sampleParent(parent)) {
       return TraceScope.unsampled(
         parent,
-        tracer.ids,
+        ids,
         traceState: state,
       ).run(() => handle(req));
     }
     Span span = Span(
-      traceId: parent?.traceId ?? tracer.ids.traceId(),
+      traceId: parent?.traceId ?? ids.traceIdOf(ids.traceHigh, ids.traceLow),
       spanId: tracer.ids.spanId(),
       parentSpanId: parent?.spanId,
       name: req.method,

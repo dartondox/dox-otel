@@ -29,14 +29,60 @@ class IdGenerator {
     return (secure.nextInt(_word) << 32) | secure.nextInt(_word);
   }
 
+  /// the high and low 8 bytes of the trace ID of [nextTrace]
+  int _high = 0;
+  int _low = 0;
+
+  /// The first 8 bytes of the trace ID that [nextTrace] made, as one
+  /// 64-bit number (the sign bit is the top bit).
+  int get traceHigh => _high;
+
+  /// the last 8 bytes of that trace ID
+  int get traceLow => _low;
+
+  /// The randomness of that trace ID for the sampler: its last 7 bytes
+  /// (56 bits), as W3C Trace Context level 2 and OpenTelemetry read it.
+  int get traceRandomness => _low & 0x00FFFFFFFFFFFFFF;
+
+  /// Makes the 16 random bytes of a new trace ID, not all zero, with no
+  /// string: read them with [traceHigh], [traceLow] and
+  /// [traceRandomness], and make the text only when it is needed
+  /// ([traceIdOf]).
+  void nextTrace() {
+    while (true) {
+      int w0 = _random.nextInt(_word);
+      int w1 = _random.nextInt(_word);
+      int w2 = _random.nextInt(_word);
+      int w3 = _random.nextInt(_word);
+      if ((w0 | w1 | w2 | w3) == 0) continue;
+      _high = w0 << 32 | w1;
+      _low = w2 << 32 | w3;
+      return;
+    }
+  }
+
+  /// the 32 hex characters of the trace ID with [high] and [low]
+  String traceIdOf(int high, int low) {
+    _writeHex(high, 0);
+    _writeHex(low, 16);
+    return String.fromCharCodes(_chars, 0, 32);
+  }
+
+  void _writeHex(int value, int at) {
+    for (int i = 15; i >= 0; i--) {
+      _chars[at + i] = _hex[value & 15];
+      value >>>= 4;
+    }
+  }
+
   /// 32 lower case hex characters
-  String traceId() => _make(4);
+  String traceId() {
+    nextTrace();
+    return traceIdOf(_high, _low);
+  }
 
   /// 16 lower case hex characters
   String spanId() => _make(2);
-
-  /// a number from 0 (included) to 1 (not included), for the sampler
-  double nextDouble() => _random.nextDouble();
 
   /// [words] random 32-bit words as hex; again when all are zero
   String _make(int words) {
