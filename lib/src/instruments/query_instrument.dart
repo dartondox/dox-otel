@@ -30,27 +30,44 @@ class QueryInstrument extends Instrument {
   @override
   void stop() => SqlQueryBuilder().removeListener(_onQuery);
 
-  static SqlDialect _dialectOf(ConnectionConfig? connection) =>
-      switch (connection?.driver) {
-        Driver.postgres => SqlDialect.postgres,
-        Driver.mysql => SqlDialect.mysql,
-        Driver.sqlite => SqlDialect.sqlite,
-        null => SqlDialect.other,
-      };
+  static SqlDialect _dialectOf(Driver? driver) => switch (driver) {
+    Driver.postgres => SqlDialect.postgres,
+    Driver.mysql => SqlDialect.mysql,
+    Driver.sqlite => SqlDialect.sqlite,
+    null => SqlDialect.other,
+  };
+
+  /// The driver kind of the connection that ran the query: the default
+  /// driver for the default connection (also one set with
+  /// `SqlQueryBuilder.initialize(driver: ...)`), else the config of the
+  /// named connection. Null when it is not known.
+  static Driver? _driverOf(SqlQueryBuilder orm, String connection) {
+    DatabaseConfig? config = orm.databaseConfig;
+    if (config == null || connection == config.connection) {
+      try {
+        return orm.dbDriver.getName();
+      } catch (_) {
+        return config?.connections[connection]?.driver;
+      }
+    }
+    return config.connections[connection]?.driver;
+  }
 
   void _onQuery(QueryEvent e) {
     Span? parent = TraceScope.current?.span;
     if (parent == null) return;
     OtelTracer tracer = _tracer;
+    SqlQueryBuilder orm = SqlQueryBuilder();
     ConnectionConfig? connection =
-        SqlQueryBuilder().databaseConfig?.connections[e.connection];
-    String system = switch (connection?.driver) {
+        orm.databaseConfig?.connections[e.connection];
+    Driver? driver = _driverOf(orm, e.connection);
+    String system = switch (driver) {
       Driver.postgres => 'postgresql',
       Driver.mysql => 'mysql',
       Driver.sqlite => 'sqlite',
       null => 'other_sql',
     };
-    _QueryShape shape = _shapeOf(e.sql, _dialectOf(connection), system);
+    _QueryShape shape = _shapeOf(e.sql, _dialectOf(driver), system);
     String? sql = shape.text;
     String? operation = shape.operation;
     String? table = shape.table;
@@ -84,15 +101,25 @@ class QueryInstrument extends Instrument {
 
   /// The shapes of the safe SQL texts seen last, one map per dialect: the
   /// query builder sends the same few texts again and again, and reading
-  /// one costs a scan and three regular expressions. Only a safe text of
-  /// at most [_maxCachedLength] characters is kept, so a text with values
-  /// is never kept alive as a key.
+  /// one costs a scan and three regular expressions. Only a text of at
+  /// most [_maxCachedLength] characters that is sent unchanged is kept: a
+  /// safe text with no number.
   final List<Map<String, _QueryShape>> _shapes = <Map<String, _QueryShape>>[
     for (SqlDialect _ in SqlDialect.values) <String, _QueryShape>{},
   ];
 
   /// the most texts kept per dialect
   static const int _maxShapes = 512;
+
+  /// what a span sends for [raw]: text, operation, table, name. For tests.
+  static (String?, String?, String?, String) shapeFor(
+    String raw,
+    SqlDialect dialect,
+    String system,
+  ) {
+    _QueryShape s = _QueryShape.read(raw, dialect, system);
+    return (s.text, s.operation, s.table, s.name);
+  }
 
   /// how many texts are kept for [dialect], for tests
   int keptShapes(SqlDialect dialect) => _shapes[dialect.index].length;
@@ -105,7 +132,9 @@ class QueryInstrument extends Instrument {
     _QueryShape? shape = known[raw];
     if (shape != null) return shape;
     shape = _QueryShape.read(raw, dialect, system);
-    if (shape.text != null && raw.length <= _maxCachedLength) {
+    // only a text that is sent as it is (no number in it), so the key
+    // holds no value and a text with values does not churn the map
+    if (identical(shape.text, raw) && raw.length <= _maxCachedLength) {
       if (known.length >= _maxShapes) known.clear();
       known[raw] = shape;
     }
@@ -117,16 +146,18 @@ class QueryInstrument extends Instrument {
 class _QueryShape {
   _QueryShape(this.text, this.operation, this.table, this.name);
 
-  /// An unsafe text gives no text and no table, only a statement verb.
-  /// An error here must not lose the span: then the same.
+  /// An unsafe text, or a statement that is not SELECT, INSERT, UPDATE,
+  /// DELETE or WITH (eg. `SET ROLE alice`: a bare word can be a value),
+  /// gives no text and no table, only a known statement verb. An error
+  /// here must not lose the span: then the same.
   factory _QueryShape.read(String raw, SqlDialect dialect, String system) {
     try {
       String? clean = SqlText.clean(raw, dialect: dialect);
-      if (clean == null) {
+      SqlText? parts = clean == null ? null : SqlText.parse(clean);
+      if (clean == null || !SqlText.sentStatements.contains(parts!.operation)) {
         String? verb = SqlText.verbOf(raw);
         return _QueryShape(null, verb, null, verb ?? system);
       }
-      SqlText parts = SqlText.parse(clean);
       String? operation = parts.operation;
       String? table = parts.table;
       String name = operation == null

@@ -21,10 +21,16 @@ class SqlText {
   final String? table;
 
   static final RegExp _word = RegExp(r'^\s*([A-Za-z]+)');
+
+  /// a table after `from`, `into`, `update` or `table`, also with a
+  /// schema (`"public"."users"`); not the `update` of an upsert
+  /// (`DO UPDATE`, `KEY UPDATE`)
   static final RegExp _target = RegExp(
-    r'''\b(?:from|into|update|table)\s+([`"]?[\w.]+[`"]?)''',
+    r'''(?<!\b(?:do|key)\s+)\b(?:from|into|update|table)\s+((?:[`"]?\w+[`"]?\.)*[`"]?\w+[`"]?)''',
     caseSensitive: false,
   );
+  static final RegExp _quotes = RegExp(r'[`"]');
+
   static final RegExp _many = RegExp(
     r'\bjoin\b|\(\s*select\b|\bunion\b|,\s*[`"]?\w+[`"]?\s+where\b',
     caseSensitive: false,
@@ -40,9 +46,21 @@ class SqlText {
     if (targets.length != 1 || _many.hasMatch(safe)) {
       return SqlText(operation, null);
     }
-    String table = targets.first.group(1)!;
-    return SqlText(operation, table.replaceAll(RegExp(r'[`"]'), ''));
+    // the last dotted part: `"public"."users"` gives `users`
+    String target = targets.first.group(1)!.replaceAll(_quotes, '');
+    return SqlText(operation, target.substring(target.lastIndexOf('.') + 1));
   }
+
+  /// the statements whose text and table may be sent (the ones the query
+  /// builder writes); any other statement is withheld, as a bare word in
+  /// it can be a value (`SET ROLE alice`)
+  static const Set<String> sentStatements = <String>{
+    'SELECT',
+    'INSERT',
+    'UPDATE',
+    'DELETE',
+    'WITH',
+  };
 
   /// the statement verbs that an unsafe text may still name
   static const Set<String> verbs = <String>{
