@@ -398,7 +398,7 @@ class OtelConfig {
   /// the most spans that wait in each isolate; then the oldest go
   final int maxQueueSpans;
 
-  /// about the most bytes of spans that wait in each isolate
+  /// the most bytes of encoded spans that wait in each isolate
   final int maxQueueBytes;
 
   static String _appName() => Env.get<String?>('APP_NAME') ?? 'unknown_service';

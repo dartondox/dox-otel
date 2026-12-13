@@ -112,7 +112,7 @@ When `dox_otel` is off, it adds nothing to the app: no middleware, no listener, 
 | `minExportGap` | `Duration` | 100 milliseconds | The minimum time between the start of two export requests of one isolate. It limits the export work on the isolate that serves requests. When spans come faster, the buffer drops the oldest spans. Set it to zero for no limit. |
 | `maxBatchSpans` | `int` | `512` | The maximum number of spans in one export request. |
 | `maxQueueSpans` | `int` | `2048` | The maximum number of spans in the buffer of each isolate. |
-| `maxQueueBytes` | `int` | `4194304` (4 MiB) | The approximate maximum number of bytes of spans in the buffer of each isolate. |
+| `maxQueueBytes` | `int` | `4194304` (4 MiB) | The maximum number of bytes of encoded spans in the buffer of each isolate. |
 
 An example with the constructor:
 
@@ -245,7 +245,7 @@ A request never waits for an export. Finished spans go into a buffer in memory, 
 The export is the main cost of `dox_otel` when it is on. The export runs on the isolate that serves the requests. For a busy app, set `sampleRatio` lower: it is the control for this cost.
 
 - **Batches.** `dox_otel` sends the buffer `exportInterval` (5 seconds) after the first span goes into an empty buffer. When the buffer has `maxBatchSpans` (512) spans, `dox_otel` sends a batch immediately, but a maximum of one export request starts in each `minExportGap` (100 milliseconds). An app with no spans has no timer.
-- **Buffer limits.** The buffer of each isolate holds a maximum of `maxQueueSpans` (2048) spans and approximately `maxQueueBytes` (4 MiB). When the buffer is full, `dox_otel` drops the oldest spans and counts them.
+- **Buffer limits.** `dox_otel` encodes each span when it ends. The buffer keeps only the encoded bytes. The buffer of each isolate holds a maximum of `maxQueueSpans` (2048) spans and `maxQueueBytes` (4 MiB) of encoded spans. When the buffer is full, `dox_otel` drops the oldest spans and counts them.
 - **Retry.** After the statuses 408, 429, 502, 503 and 504, and after no answer, the batch goes back into the buffer. `dox_otel` sends it again after a wait. The wait starts at `exportInterval` and doubles after each failure, to a maximum of 60 seconds. A `Retry-After` header in seconds sets the minimum wait, to a maximum of 5 minutes. The minimum wait is always 100 milliseconds.
 - **Drop.** After each other status that is not 2xx, `dox_otel` drops the batch and counts its spans. `dox_otel` does not follow a redirect (3xx), because a redirect to a different host would get the headers of the export, for example an API key. It drops the batch. It does not send again the spans that the receiver rejects in a 2xx answer (`partialSuccess`).
 - **Shutdown.** When the app stops, `dox_otel` sends the spans that are in the buffer. It waits a maximum of 5 seconds. Thus a receiver that does not answer does not stop the shutdown. Spans that are not sent then are dropped, and one line on stderr gives their number.
@@ -315,7 +315,7 @@ This works with `CoreFlags.isolateGroups` on and off.
 - **Spans with no duration.** The cache, view, Inertia, mail and notification spans have a duration of zero. Their hooks give no time.
 - **Failed SQL query.** A failed SQL query gives no span. Its error is on the span of the request.
 - **Shutdown sequence.** A provider that stops after `OtelProvider` can make spans while it stops. Those spans are not sent.
-- **Memory.** At idle, `dox_otel` adds approximately 1.5 MiB. Finished spans wait in the buffer until the export. At a very high span rate (more than 100,000 spans each second in the test), the Dart VM increases its new space from 8 MB to its maximum of 32 MB for each isolate group. This increase has that fixed limit. It is not a leak.
+- **Memory.** At idle, `dox_otel` adds approximately 1.5 MiB. Finished spans wait in the buffer as encoded bytes until the export. The buffer uses chunks of 64 KB again and again. Thus a span that waits for a long time does not stay as an object in old space. When spans come faster than the export can send them, the buffer drops the oldest spans. Each dropped span costs one encode (approximately 0.7 microseconds in the test). At a very high span rate (more than 100,000 spans each second in the test), the Dart VM increases its new space from 8 MB to its maximum of 32 MB for each isolate group. This increase has that fixed limit. It is not a leak.
 - **`dox_http_client` version.** `dox_otel` needs `dox_http_client` 0.0.8 or later. That is the first version with `DoxHttpClient.requestHeaders`.
 
 ## License
