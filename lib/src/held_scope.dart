@@ -5,7 +5,8 @@ import 'trace_scope.dart';
 /// The scope of a scheduled task run: its child spans wait here until
 /// the run ends, so a run that a filter or a lock skipped sends none of
 /// them. At most [maxSpans] spans and about [maxBytes] bytes wait; more
-/// are dropped. Only task runs use it: requests and jobs pay nothing.
+/// are dropped and counted in [dropped]. Only task runs use it: requests
+/// and jobs pay nothing.
 ///
 /// Work of the run can end after it (a timeout, unawaited work). After
 /// [release] its spans go to the export at once, or are dropped when
@@ -16,6 +17,9 @@ class HeldTraceScope extends TraceScope {
 
   final int maxSpans;
   final int maxBytes;
+
+  /// the spans dropped over the limits while the run went on
+  int dropped = 0;
 
   List<Span> _held = <Span>[];
   int _bytes = 0;
@@ -31,7 +35,10 @@ class HeldTraceScope extends TraceScope {
     bool? kept = _kept;
     if (kept != null) return !kept;
     int size = SpanBuffer.estimate(span);
-    if (_held.length >= maxSpans || _bytes + size > maxBytes) return true;
+    if (_held.length >= maxSpans || _bytes + size > maxBytes) {
+      dropped++;
+      return true;
+    }
     _held.add(span);
     _bytes += size;
     return true;

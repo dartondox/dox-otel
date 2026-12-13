@@ -165,6 +165,12 @@ class OtlpExporter {
     return buffer.dropWhenFull();
   }
 
+  /// counts [count] spans that were dropped before they came here (eg.
+  /// over the hold limit of a task run)
+  void countDropped(int count) {
+    _dropped += count;
+  }
+
   /// Puts [span] in the buffer. It never waits and never throws.
   void add(Span span) {
     if (_closed) {

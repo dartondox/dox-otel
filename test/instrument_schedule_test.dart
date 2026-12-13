@@ -195,7 +195,9 @@ void main() {
       );
       await scheduler.runTask(task, DateTime.now().toUtc(), force: true);
       List<Map<String, Object?>> spans = await t.spans();
-      // the root, and the 9 children that fit with it
+      // the root, and the 9 children that fit with it; the 10th child is
+      // dropped over the hold limit and counted
+      expect(t.tracer.exporter.dropped, 1);
       expect(
         spans.where((Map<String, Object?> x) => x['name'] == 'big-task'),
         hasLength(1),

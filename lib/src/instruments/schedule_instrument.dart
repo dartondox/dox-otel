@@ -72,6 +72,7 @@ class ScheduleInstrument extends Instrument {
       bool skipped = outcome == TaskOutcome.skipped;
       List<Span> held = scope.release(keep: !skipped);
       if (!skipped) {
+        tracer.exporter.countDropped(scope.dropped);
         TaskOutcome done = outcome ?? TaskOutcome.failed;
         span.attributes.add(
           Attribute.string('dox.schedule.outcome', done.name),
