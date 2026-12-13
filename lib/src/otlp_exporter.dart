@@ -186,6 +186,8 @@ class OtlpExporter {
     } catch (error) {
       _drop(1, 'a span could not be encoded: $error');
       return;
+    } finally {
+      encoder.releaseRecord();
     }
     if (buffer.isEmpty || _sending != null) return;
     if (_ready && _backoff == Duration.zero) {

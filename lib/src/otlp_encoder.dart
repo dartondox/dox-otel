@@ -48,7 +48,9 @@ class OtlpEncoder implements OtlpBody {
   @override
   Uint8List encode(List<Span> spans) => _bytes.convert(_Body(this, spans));
 
-  Uint8List _record = Uint8List(0);
+  static final Uint8List _none = Uint8List(0);
+
+  Uint8List _record = _none;
 
   /// one span as JSON (a list of its own)
   @override
@@ -59,6 +61,11 @@ class OtlpEncoder implements OtlpBody {
 
   @override
   Uint8List get record => _record;
+
+  @override
+  void releaseRecord() {
+    _record = _none;
+  }
 
   static final Uint8List _tailBytes = Uint8List.fromList(']}]}]}'.codeUnits);
 

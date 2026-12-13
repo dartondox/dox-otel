@@ -20,6 +20,10 @@ abstract interface class OtlpBody {
   /// the bytes of the last [writeRecord], from 0 to its length
   Uint8List get record;
 
+  /// The [record] is copied (or dropped): lets go of the memory of a
+  /// huge span at once, so an app that goes idle does not keep it.
+  void releaseRecord();
+
   /// the body of one request with the first [count] records of [records]
   Uint8List join(SpanRecords records, int count);
 

@@ -1,6 +1,7 @@
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:dox_http_client/dox_http_client.dart';
 import 'package:dox_otel/dox_otel.dart';
 import 'package:test/test.dart';
 
@@ -178,18 +179,44 @@ void main() {
     );
   });
 
-  test('after a 5 MB span the record buffer is back at its size', () {
+  test('after a 5 MB span the record buffer is let go at once', () {
     OtlpProtobufEncoder body = OtlpProtobufEncoder(serviceName: 'golden');
     Span huge = goldenSpans().first
       ..attributes.add(Attribute.string('big', 'x' * (5 << 20)));
     SpanBuffer buffer = SpanBuffer(maxBytes: 16 << 20);
     int length = body.writeRecord(huge);
-    buffer.add(body.record, length);
     expect(body.record.length, greaterThan(5 << 20));
+    buffer.add(body.record, length);
+    body.releaseRecord();
+    expect(body.record.length, 64 * 1024);
     Span small = goldenSpans().first;
     length = body.writeRecord(small);
     buffer.add(body.record, length);
-    expect(body.record.length, 64 * 1024);
+    body.releaseRecord();
     expect(buffer.takeRequest(10, body), body.encode(<Span>[huge, small]));
+  });
+
+  test('the exporter lets the record go right after the add', () {
+    for (OtlpBody body in <OtlpBody>[
+      OtlpProtobufEncoder(serviceName: 'golden'),
+      OtlpEncoder(serviceName: 'golden'),
+    ]) {
+      DoxHttpClient client = DoxHttpClient();
+      OtlpExporter exporter = OtlpExporter(
+        url: Uri.parse('http://127.0.0.1:9/v1/traces'),
+        client: client,
+        encoder: body,
+        buffer: SpanBuffer(maxBytes: 16 << 20),
+        interval: const Duration(hours: 1),
+      );
+      exporter.add(
+        goldenSpans().first
+          ..attributes.add(Attribute.string('big', 'x' * (5 << 20))),
+      );
+      expect(exporter.pending, 1);
+      expect(body.record.length, lessThanOrEqualTo(64 * 1024));
+      exporter.buffer.discard();
+      client.close();
+    }
   });
 }

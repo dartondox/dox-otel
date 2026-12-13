@@ -24,6 +24,9 @@ class TextBody implements OtlpBody {
   Uint8List get record => _last;
 
   @override
+  void releaseRecord() {}
+
+  @override
   Uint8List join(SpanRecords records, int count) {
     BytesBuilder b = BytesBuilder();
     for (int i = 0; i < count; i++) {
