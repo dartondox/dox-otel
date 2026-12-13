@@ -1,6 +1,6 @@
 ## Unreleased
 
-- Fix: on SQLite, a double-quoted token is sent as a name only where a name stands. SQLite reads `"abc"` as a text when no column has that name. So after an operator (`api_token = "abc"`), in a list of values or as a function argument, `dox_otel` now sends no SQL text, only the verb and `dox.db.query.text_withheld`. The SQL of the query builder keeps its text. In the list of columns after `SELECT`, a name and a text look the same, and the text is still sent.
+- Fix: on SQLite, a double-quoted token is sent as a name only where the query builder of `dox_orm` writes a name. SQLite reads `"abc"` as a text when no column has that name. So in any other place (`api_token = "abc"`, `WHERE "secret" = email`, `IN ("abc")`, `max("a", b)`) `dox_otel` sends no SQL text, only the verb and `dox.db.query.text_withheld`. The SQL of the query builder keeps its text. A test runs the real query builder on SQLite. Three places stay open: the list after `SELECT`, the list after `ORDER BY` or `GROUP BY`, and the name after `AS`. The unqualified `whereColumn('a', 'b')` is withheld.
 
 ## 0.0.1
 
