@@ -6,10 +6,10 @@ resource_spans {
     attributes { key: "service.name" value { string_value: "golden" } }
     attributes { key: "telemetry.sdk.name" value { string_value: "dox_otel" } }
     attributes { key: "telemetry.sdk.language" value { string_value: "dart" } }
-    attributes { key: "telemetry.sdk.version" value { string_value: "0.0.1" } }
+    attributes { key: "telemetry.sdk.version" value { string_value: "0.0.2" } }
   }
   scope_spans {
-    scope { name: "dox_otel" version: "0.0.1" }
+    scope { name: "dox_otel" version: "0.0.2" }
     spans {
       trace_id: "\x5b\x8e\xff\xf7\x98\x03\x81\x03\xd2\x69\xb6\x33\x81\x3f\xc6\x0c"
       span_id: "\xee\xe1\x9b\x7e\xc3\xc1\xb1\x74"

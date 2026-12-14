@@ -1,4 +1,4 @@
-## Unreleased
+## 0.0.2
 
 - Fix: a number with an exponent or a leading dot (`.5e-3`, `1E+10`) is one `?` in the SQL text of a span. Before, `.5e-3` became `.?-?`.
 - Fix: on SQLite, `datetime(...)` with a quoted argument is withheld, because the query builder never writes it. The list after `RETURNING` is a known limit, like the list after `SELECT`.
