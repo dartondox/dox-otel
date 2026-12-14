@@ -1,6 +1,6 @@
-## Unreleased
+## 0.0.3
 
-- New: each log line of a sampled request gets `trace_id` and `span_id` at the top level of the JSON output. They are the W3C IDs of the request span (32 and 16 lowercase hex characters), so a log service (for example Datadog) can link the line to its trace. A log line outside a sampled trace does not change. This needs `Logger.addContext` of `dox_core` (the next release after 3.2.17).
+- New: each log line of a sampled request gets `trace_id` and `span_id` at the top level of the JSON output. They are the W3C IDs of the request span (32 and 16 lowercase hex characters), so a log service (for example Datadog) can link the line to its trace. A log line outside a sampled trace does not change. This needs `Logger.addContext` of `dox_core` 3.2.18 (the floor is now ^3.2.18).
 - New: `OtelConfig.datadogLogIds` also adds `dd.trace_id` and `dd.span_id`: the low 64 bits of the IDs as decimal text, the format of Datadog. It is off by default.
 
 ## 0.0.2

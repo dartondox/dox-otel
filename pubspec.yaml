@@ -1,6 +1,6 @@
 name: dox_otel
 description: OpenTelemetry traces for Dox apps. It sends the spans of requests, queries, jobs and more with OTLP over HTTP.
-version: 0.0.2
+version: 0.0.3
 repository: https://github.com/dartondox/dox-otel
 homepage: https://dartondox.dev
 
@@ -8,13 +8,13 @@ environment:
   sdk: ^3.13.0
 
 # The floors are the lowest versions with the APIs that lib/ uses.
-# dox_core 3.2.17 is the first with `DoxRequest.around`, and dox_http_client
+# dox_core 3.2.18 is the first with `Logger.addContext`, and dox_http_client
 # 0.0.8 the first with `requestHeaders`. Each instrumented package is a
 # dependency, like in dox_telescope. An app gets them all, also the ones it
 # does not use.
 dependencies:
   dox_cache: ^3.2.3
-  dox_core: ^3.2.17
+  dox_core: ^3.2.18
   dox_http_client: ^0.0.8
   dox_inertia: ^3.2.5
   dox_mailer: ^3.2.5
