@@ -20,7 +20,9 @@ import 'otlp_encoder.dart';
 import 'otlp_protobuf_encoder.dart';
 import 'otlp_exporter.dart';
 import 'sampler.dart';
+import 'span.dart';
 import 'span_buffer.dart';
+import 'trace_scope.dart';
 
 /// Turns on dox_otel in every isolate. Extend it in `lib/` so the
 /// generated container finds it:
@@ -112,6 +114,7 @@ class OtelProvider extends DoxProvider implements TracerSource {
       _putAround();
     }
     ExceptionHandler.listen(tracer.recordException);
+    Logger.addContext(logFields);
     _instruments = instrumentsOf(config.instruments, tracer);
     for (Instrument instrument in _instruments) {
       instrument.start();
@@ -139,6 +142,30 @@ class OtelProvider extends DoxProvider implements TracerSource {
     ];
   }
 
+  /// The fields that link a log line to the span of the running request:
+  /// `trace_id` and `span_id` in W3C hex, and with
+  /// `OtelConfig.datadogLogIds` also `dd.trace_id` and `dd.span_id`.
+  /// Null outside a sampled trace, so those lines do not change.
+  Map<String, Object?>? logFields() {
+    Span? span = TraceScope.current?.span;
+    if (span == null) return null;
+    return <String, Object?>{
+      'trace_id': span.traceId,
+      'span_id': span.spanId,
+      if (config.datadogLogIds)
+        'dd': <String, String>{
+          'trace_id': lowDecimal(span.traceId),
+          'span_id': lowDecimal(span.spanId),
+        },
+    };
+  }
+
+  /// the low 64 bits of the hex ID [hex] as unsigned decimal text
+  static String lowDecimal(String hex) {
+    String low = hex.length > 16 ? hex.substring(hex.length - 16) : hex;
+    return BigInt.parse(low, radix: 16).toString();
+  }
+
   /// Sends the spans that wait, at most 5 seconds. Dox runs it after the
   /// open requests are done; the exporter has its own HTTP client, so the
   /// shutdown of other providers can not stop it.
@@ -162,6 +189,7 @@ class OtelProvider extends DoxProvider implements TracerSource {
     OtelTracer? tracer = _tracer;
     if (tracer == null) return;
     ExceptionHandler.removeListener(tracer.recordException);
+    Logger.removeContext(logFields);
     if (identical(_active, this)) _active = null;
     for (Instrument instrument in _instruments) {
       instrument.stop();
