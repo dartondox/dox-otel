@@ -95,6 +95,17 @@ void main() {
   test('lowDecimal reads the low 64 bits as unsigned', () {
     expect(OtelProvider.lowDecimal('f' * 16), '18446744073709551615');
     expect(OtelProvider.lowDecimal('${'a' * 16}${'0' * 15}1'), '1');
+    expect(OtelProvider.lowDecimal('8${'0' * 15}'), '9223372036854775808');
+    expect(OtelProvider.lowDecimal('ABCDEF0123456789'), '12379813738877118345');
+    IdGenerator ids = IdGenerator();
+    for (int i = 0; i < 1000; i++) {
+      String id = i.isEven ? ids.traceId() : ids.spanId();
+      String low = id.substring(id.length - 16);
+      expect(
+        OtelProvider.lowDecimal(id),
+        BigInt.parse(low, radix: 16).toString(),
+      );
+    }
   });
 
   test('the Datadog fields are off by default', () {
