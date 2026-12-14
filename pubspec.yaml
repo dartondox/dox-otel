@@ -1,6 +1,6 @@
 name: dox_otel
 description: OpenTelemetry traces for Dox apps. It sends the spans of requests, queries, jobs and more with OTLP over HTTP.
-version: 0.0.1
+version: 0.0.2
 repository: https://github.com/dartondox/dox-otel
 homepage: https://dartondox.dev
 
