@@ -85,6 +85,7 @@ class OtelConfig {
     this.hiddenKeyPrefixes = KeyMask.defaultPrefixes,
     this.captureExceptionMessage = false,
     this.captureClientAddress = false,
+    this.datadogLogIds = false,
     this.maxExceptionMessageLength = 4096,
     this.maxStackTraceLength = 16 * 1024,
     this.maxQueryTextLength = 8 * 1024,
@@ -162,6 +163,7 @@ class OtelConfig {
     List<String> hiddenKeyPrefixes = KeyMask.defaultPrefixes,
     bool captureExceptionMessage = false,
     bool captureClientAddress = false,
+    bool datadogLogIds = false,
     int maxExceptionMessageLength = 4096,
     int maxStackTraceLength = 16 * 1024,
     int maxQueryTextLength = 8 * 1024,
@@ -207,6 +209,7 @@ class OtelConfig {
       hiddenKeyPrefixes: hiddenKeyPrefixes,
       captureExceptionMessage: captureExceptionMessage,
       captureClientAddress: captureClientAddress,
+      datadogLogIds: datadogLogIds,
       maxExceptionMessageLength: maxExceptionMessageLength,
       maxStackTraceLength: maxStackTraceLength,
       maxQueryTextLength: maxQueryTextLength,
@@ -370,6 +373,12 @@ class OtelConfig {
   /// which costs a few microseconds per request, and an IP address is
   /// personal data.
   final bool captureClientAddress;
+
+  /// Also add `dd.trace_id` and `dd.span_id` to each log line of a
+  /// sampled request: the low 64 bits of the IDs as decimal text, the
+  /// format that Datadog uses to link a log to its trace. Off by default.
+  /// `trace_id` and `span_id` (W3C hex) are always added.
+  final bool datadogLogIds;
 
   /// the most characters of `exception.message`; the rest is cut
   final int maxExceptionMessageLength;
