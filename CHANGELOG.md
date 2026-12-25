@@ -1,3 +1,7 @@
+## Unreleased
+
+- Changed: the package accepts `dox_http_client` 0.1.0.
+
 ## 0.0.3
 
 - New: each log line of a sampled request gets `trace_id` and `span_id` at the top level of the JSON output. They are the W3C IDs of the request span (32 and 16 lowercase hex characters), so a log service (for example Datadog) can link the line to its trace. A log line outside a sampled trace does not change. This needs `Logger.addContext` of `dox_core` 3.2.18 (the floor is now ^3.2.18).
